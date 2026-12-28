@@ -1,0 +1,15 @@
+# SwiftPM, local build products and developer metadata
+.build/
+.swiftpm/
+/dist/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.DS_Store
+
+# Generated race exports and standalone web build
+/Review/
+*.mp4
+*.mov
+/Web/physics.wasm
+/Web/Tenfold.html

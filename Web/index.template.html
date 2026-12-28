@@ -1,0 +1,52 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tenfold · RC racing</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101318;color:#edf2f7;font:14px system-ui;overflow:hidden;user-select:none}
+:root{--lime:#d1fa40;--glass:#10141deb}
+canvas#view{position:absolute;inset:0;width:100%;height:100%;cursor:grab;touch-action:none}
+header,footer{position:absolute;left:0;width:100%;display:flex;align-items:center;gap:12px;background:#0e1117f7;padding:14px 2.3%;z-index:2}
+header{top:0;height:64px}footer{bottom:0;min-height:102px;justify-content:space-between}
+button,select{font:600 13px system-ui;background:#2a313d;color:white;border:0;border-radius:6px;padding:10px 14px;cursor:pointer;white-space:nowrap}
+button:hover,select:hover{background:#404958}button.active,.go{color:#101318;background:var(--lime)}
+button:hover.active,.go:hover{background:#e7ff99}.go{font-size:17px;padding:18px 25px}
+strong{font:italic 950 22px system-ui;letter-spacing:-.7px}strong i{color:var(--lime);padding-right:8px}
+small,.mono{font:600 12px ui-monospace,monospace;color:#abbaCC;line-height:1.6}
+.accent{color:var(--lime)}.spacer{flex:1}h1{font-size:clamp(29px,4vw,50px);font-weight:950;font-style:italic;margin:3px 0 9px}
+.panel{position:absolute;background:var(--glass);padding:16px;border-radius:12px;overflow:auto}
+#list{top:81px;bottom:120px;left:1.5%;width:19%;min-width:190px}
+#rows{height:calc(100% - 27px);display:flex;flex-direction:column;margin-top:6px}
+.row{display:flex;gap:10px;align-items:center;width:100%;flex:1;min-height:30px;background:transparent;border-radius:5px;text-align:left;padding:4px 9px}
+.row.sel{background:#38424c}.row.hit{background:#994524}.row span{display:block;width:9px;height:11px;border-radius:2px}
+.row small{margin-left:auto;font-size:11px}
+#heading{position:absolute;left:max(23%,220px);top:13%}
+#description{position:absolute;bottom:135px;left:max(23%,220px);width:52%;text-shadow:1px 1px 4px black}
+#spec{font:600 12px ui-monospace,monospace;color:#d5dee8}
+#setup{right:2%;top:81px;bottom:120px;width:300px}#setup section{display:flex;align-items:center;gap:5px;margin:5px 0}
+#setup section button{padding:6px 11px}#setup section label{font-size:13px;margin-right:auto}#setup section small{color:white}
+#time{font-weight:700;font-size:19px}
+#telemetry{right:2%;bottom:125px;width:205px}#telemetry b{font-size:28px}
+#banner{position:absolute;top:13%;left:50%;transform:translateX(-50%);color:var(--lime);font-weight:900;font-size:22px;text-align:center;padding:10px 16px;background:var(--glass);border-radius:10px;pointer-events:none}
+#banner:empty{display:none}
+#map{position:absolute;right:2%;top:80px;background:var(--glass);border-radius:10px;width:min(17%,206px)}
+input{width:100%;accent-color:var(--lime)}#timeline{position:absolute;top:5px;left:2%;width:96%}
+#track,#format{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+#message{position:absolute;inset:0;display:grid;place-content:center;font:600 15px monospace;background:#11151a;z-index:4}
+[hidden]{display:none!important}
+@media(max-width:1060px){footer{padding:10px 13px;gap:7px}button,select{padding:8px}#description{font-size:12px}#track,#format{max-width:260px}header small{display:none}#list{padding:10px}.go{font-size:14px;padding:14px}#setup{width:271px}}
+@media(max-height:640px){#description{display:none}#heading{top:70px}#list{top:69px;bottom:105px}footer{min-height:90px}}
+</style>
+<canvas id="view"></canvas>
+<header><strong><i>///</i>TENFOLD</strong><small id="session">1/10 • WEBASSEMBLY</small><span class="spacer"></span><div id="time" class="mono"></div><div id="controls"></div></header>
+<div id="heading"><small class="accent" id="family"></small><h1></h1><div id="spec"></div></div>
+<div id="description"></div><div id="list" class="panel"><small id="listTitle"></small><div id="rows"></div></div>
+<div id="setup" class="panel" hidden></div>
+<div id="banner"></div><canvas id="map" width="400" height="270" hidden></canvas>
+<div id="telemetry" class="panel" hidden></div><footer></footer>
+<div id="message">Loading Tenfold …</div>
+<script>
+const data=__METADATA__;
+const encodedPhysics='__WASM__',encodedGeometry='__MESH__';
+</script>
+<script>__APP__</script>
+</html>
