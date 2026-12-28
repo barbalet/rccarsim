@@ -14,12 +14,17 @@ float wheelInertia(RCCar c, int i) {
     float r = radius(c, i), w = i < 2 ? c.frontTread : c.tread;
     return .72f * sq(r) * (.021f + 32 * r * w) + fraction(c, i) * .0000025f * sq(rc_ratio(c));
 }
+static int uncoupled(const Driver *d, int i) {
+    // A split arm or pivot can pull the shaft out of the drive cup.
+    return missing(d, i) || (d->w[i].damage.failed & ~rc_material(d->car, i) & (RC_ARM | RC_PIVOT));
+}
 static void powertrain(Driver *d, RCInput in, float *torque) {
     RCCar c = d->car;
     RCState *b = &d->state;
     float ratio = rc_ratio(c), kv = rc_kv(c.motor), speed = 0;
     for (int i = 0; i < 4; i++)
-        speed += fraction(c, i) * d->omega[i];
+        if (!uncoupled(d, i))
+            speed += fraction(c, i) * d->omega[i];
     b->motorRPM = speed * ratio * 9.549297f;
     float emf = b->motorRPM / kv, kt = 9.549297f / kv;
     float resistance = ((float[]){.095, .073, .046, .034, .028, .023})[c.motor];
@@ -37,14 +42,14 @@ static void powertrain(Driver *d, RCInput in, float *torque) {
     b->temperature +=
         STEP * (amps * amps * resistance - (b->temperature - 22) * (.56f + .07f * b->speed)) / 44;
     for (int i = 0; i < 4; i++) {
-        float part = fraction(c, i), w = d->omega[i];
+        float part = uncoupled(d, i) ? 0 : fraction(c, i), w = d->omega[i];
         float brake = part * c.brake * in.brake * (c.mass * c.radius * 13);
         torque[i] = part * output - sign(w) * fminf(fabsf(w) * wheelInertia(c, i) / STEP, brake);
     }
     // Equal and opposite coupling torques cannot add energy or exchange more
     // momentum than required to match speeds in a single time step.
     for (int i = 0; i < 4; i += 2) {
-        if (!fraction(c, i))
+        if (!fraction(c, i) || uncoupled(d, i) || uncoupled(d, i + 1))
             continue;
         float dw = d->omega[i] - d->omega[i + 1], t = dw * wheelInertia(c, i) * .5f / STEP;
         if (c.diff == 0)
@@ -56,7 +61,7 @@ static void powertrain(Driver *d, RCInput in, float *torque) {
         torque[i] -= t;
         torque[i + 1] += t;
     }
-    if (c.drive == 2) {
+    if (c.drive == 2 && !uncoupled(d, 0) && !uncoupled(d, 1) && !uncoupled(d, 2) && !uncoupled(d, 3)) {
         float delta = (d->omega[0] + d->omega[1] - d->omega[2] - d->omega[3]) * .5f;
         float transfer = clamp(.0017f * delta, -.087f, .087f);
         torque[0] -= transfer;
@@ -76,6 +81,7 @@ static void scrape(Driver *d, int link, V p, V n, float depth, float mu) {
     float jn = (fminf(.6f, .19f * depth / STEP) - speedAt(d, j)) / j.inverse;
     if (jn <= 0)
         return;
+    d->fractureWork += .06f * jn * fmaxf(0, -speedAt(d, j));
     push(d, j, jn);
     V t = unit(cross(n, fabsf(n.y) < .7f ? vec(0, 1, 0) : vec(1, 0, 0)));
     Jacobian a = jacobian(d, link, p, t), b = jacobian(d, link, p, cross(n, t));
@@ -83,6 +89,7 @@ static void scrape(Driver *d, int link, V p, V n, float depth, float mu) {
     float scale = fminf(1, mu * jn / fmaxf(.00001f, hypotf(x, y)));
     push(d, a, x * scale);
     push(d, b, y * scale);
+    transmit(d, link, p, add(mul(n, jn), add(mul(a.n, x * scale), mul(b.n, y * scale))));
 }
 
 static void tireForce(Driver *d, int i, Patch t, int dirt) {
@@ -101,6 +108,8 @@ static void tireForce(Driver *d, int i, Patch t, int dirt) {
     float mu = grip(c, dirt) *
                clamp(1 - .068f * logf(fmaxf(.25f, w->normal / weight)) - .9f * tilt * tilt, .64f, 1.1f);
     float peak = mu * w->normal;
+    if (w->damage.failed & (RC_ARM | RC_PIVOT))
+        peak *= uncoupled(d, i) ? .38f : .80f;
     float kx = peak * (dirt ? 7 : 11) / denom, ky = peak * (dirt ? 7.8f : 10.8f);
     float fx = kx * slip / (1 + STEP * kx * x.inverse);
     float fy = ky * (-w->slipAngle + .07f * tilt) / (1 + STEP * ky * y.inverse / denom);
@@ -131,9 +140,16 @@ void physics(RCSim *g, Driver *d, RCInput in) {
         float side = i & 1 ? 1 : -1;
         RCWheel *w = &d->w[i];
         w->camber = side * (c.camber * RAD - .36f * w->travel);
+        float previousAngle = w->angle;
         w->angle =
             i < 2 ? atan2f(sinf(s->steer), cosf(s->steer) - side * .5f * c.axle / c.base * sinf(s->steer))
                   : -side * c.toe * RAD;
+        if (w->damage.failed & RC_LINK)
+            w->angle *= rc_material(c, i) & RC_LINK ? .78f : .16f;
+        w->angle += w->damage.toe;
+        if (w->damage.failed & RC_LINK)
+            w->angle = previousAngle + clamp(w->angle - previousAngle, -.028f, .028f);
+        w->camber += w->damage.lean;
     }
     rebuild(d);
     setMomentum(d, L);
@@ -160,6 +176,12 @@ void physics(RCSim *g, Driver *d, RCInput in) {
                                           dot(b.u, t.up) > 0 ? c.ride - c.cg : c.height * .81f - c.cg,
                                           side * c.axle * .36f)));
         scrape(d, BODY, corner, t.up, -dot(sub(corner, t.pos), t.up), .45f);
+        if (missing(d, i)) {
+            // A bare spindle has no tire contact, motor torque or grip.
+            rows[i].stop = slider(d, i);
+            w->longitudinal = w->lateral = w->slip = w->slipAngle = 0;
+            continue;
+        }
         float edge = dot(sub(w->hub, t.pos), t.r) + t.d;
         float depth = fabsf(edge) + (i < 2 ? c.frontTread : c.tread) * .5f - g->track.width * .5f;
         if (depth > 0) {
@@ -178,10 +200,13 @@ void physics(RCSim *g, Driver *d, RCInput in) {
         float travel = d->w[i].travel, rate = compression(d, i, rows[i].stop);
         float preload = (c.mass * .5f * (i < 2 ? c.front : 1 - c.front) - d->mass[i]) * G;
         float k = i < 2 ? c.springF : c.springR;
-        force[i] = preload + k * travel + c.bar * (travel - d->w[i ^ 1].travel) +
+        float support = cornerSupport(d, i);
+        float bar = c.bar * fminf(support, cornerSupport(d, i ^ 1));
+        force[i] = support * (preload + k * travel) + bar * (travel - d->w[i ^ 1].travel) +
                    4700 * fmaxf(0, travel - .82f * c.ride);
         damping[i] =
-            (i < 2 ? c.damperF : c.damperR) * (rate < 0 ? 1.08f : 1 + .19f * fminf(rate, 3)) + k * STEP;
+            support *
+            ((i < 2 ? c.damperF : c.damperR) * (rate < 0 ? 1.08f : 1 + .19f * fminf(rate, 3)) + k * STEP);
     }
     for (int round = 0; round < 8; round++) {
         for (int j = 0; j < 4; j++) {
@@ -197,6 +222,7 @@ void physics(RCSim *g, Driver *d, RCInput in) {
     for (int i = 0; i < 4; i++) {
         RCWheel *w = &d->w[i];
         w->normal = rows[i].normal / STEP;
+        d->strikes[i].stop += rows[i].stop.lambda;
         if (w->normal > 0) {
             s->contacts++;
             tireForce(d, i, patch[i], g->track.dirt);

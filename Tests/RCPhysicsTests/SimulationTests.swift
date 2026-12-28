@@ -190,6 +190,8 @@ final class SimulationTests: XCTestCase {
     rc_place(sim, 1, 5.38, 0.205, 0.25, 4)
     runSteps(3)
     XCTAssertEqual(rc_step_impulse_count(sim), 0)
+    let mA = rc_car(sim, 0).mass
+    let mB = rc_car(sim, 1).mass
     let priorA = rc_state(sim, 0).velocity
     let priorB = rc_state(sim, 1).velocity
     runSteps(1)
@@ -201,14 +203,26 @@ final class SimulationTests: XCTestCase {
     XCTAssertLessThan(b.velocity.y, -0.1)
     XCTAssertEqual(rc_step_impulse_count(sim), 1)
     let j = rc_step_impulse(sim, 0).impulseOnSecond
-    let mA = rc_car(sim, 0).mass
-    let mB = rc_car(sim, 1).mass
+    // Include the momentum of every part that left its donor in this tick.
+    func total(_ id: Int32, _ axis: KeyPath<RCVec, Float>, _ before: Float) -> Float {
+      var p = rc_car(sim, id).mass * rc_state(sim, id).velocity[keyPath: axis]
+      var mass = rc_car(sim, id).mass
+      for k in 0..<rc_loose_count(sim) {
+        let part = rc_loose(sim, k)
+        if part.owner == id {
+          p += part.mass * part.velocity[keyPath: axis]
+          mass += part.mass
+        }
+      }
+      XCTAssertEqual(mass, before, accuracy: 0.000001)
+      return p
+    }
     // The tolerance covers a tick of drag and wing downforce.
     let gravity: Float = 9.80665 / 600
-    XCTAssertEqual(mA * (a.velocity.y - priorA.y + gravity), -j.y, accuracy: 0.002)
-    XCTAssertEqual(mB * (b.velocity.y - priorB.y + gravity), j.y, accuracy: 0.002)
-    XCTAssertEqual(mA * (a.velocity.x - priorA.x), -j.x, accuracy: 0.003)
-    XCTAssertEqual(mB * (b.velocity.x - priorB.x), j.x, accuracy: 0.003)
+    XCTAssertEqual(total(0, \.y, mA) - mA * (priorA.y - gravity), -j.y, accuracy: 0.002)
+    XCTAssertEqual(total(1, \.y, mB) - mB * (priorB.y - gravity), j.y, accuracy: 0.002)
+    XCTAssertEqual(total(0, \.x, mA) - mA * priorA.x, -j.x, accuracy: 0.003)
+    XCTAssertEqual(total(1, \.x, mB) - mB * priorB.x, j.x, accuracy: 0.003)
     XCTAssertEqual(rc_overlap(sim, 0, 1), 0)
     runSteps(1)
     XCTAssertEqual(rc_step_impulse_count(sim), 0)

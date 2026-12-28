@@ -290,7 +290,11 @@ static const RCSetting settings[RC_TUNES] = {
     {"Front mass", "%", "Move ballast towards the front for more static front load.", 32, 68, 1},
     {"Servo", "°/s", "Rate limit on steering motion at the wheels.", 160, 900, 20},
     {"Steering", "°", "Maximum central steering angle before Ackermann correction.", 18, 40, 1},
-    {"Wing", "cm²", "Effective downforce area. Adds drag and rear load.", 0, 130, 5}};
+    {"Wing", "cm²", "Effective downforce area. Adds drag and rear load.", 0, 130, 5},
+    {"Lower arms", "", "Stiffer arms pass more of a wheel strike into the inner pivot.", 0, 1, 1},
+    {"Toe links", "", "A split link lets the wheel turn away from its commanded angle.", 0, 1, 1},
+    {"Shock eyes", "", "A failed shock eye unloads the spring and damper at that corner.", 0, 1, 1},
+    {"Arm pivots", "", "The inboard hinge block carries arm loads into the chassis.", 0, 1, 1}};
 RCSetting rc_setting(int i) { return settings[i]; }
 float rc_get(RCCar c, int i) {
     return ((float[]){c.motor,       c.pinion,      c.spur,
@@ -300,7 +304,8 @@ float rc_get(RCCar c, int i) {
                       c.bar,         1000 * c.ride, 1000 * c.droop,
                       c.tire,        c.camber,      c.toe,
                       c.front * 100, c.rate,        c.maxSteer,
-                      c.wing * 10000})[i];
+                      c.wing * 10000, !!(c.metal & RC_ARM), !!(c.metal & RC_LINK),
+                      !!(c.metal & RC_EYE), !!(c.metal & RC_PIVOT)})[i];
 }
 void rc_set(RCCar *c, int i, float x) {
     if (!c || i < 0 || i >= RC_TUNES || !isfinite(x))
@@ -376,6 +381,11 @@ void rc_set(RCCar *c, int i, float x) {
     case 21:
         c->wing = x * .0001f;
         break;
+    default: {
+        int bit = 1 << (i - 22);
+        c->metal = x >= .5f ? c->metal | bit : c->metal & ~bit;
+        break;
+    }
     }
 }
 

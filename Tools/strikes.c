@@ -174,15 +174,29 @@ static Balance totals(const RCSim *g) {
             V v = add(s.velocity, madd(relative, b.u, d->q[k] - dot(relative, b.u)));
             V p = mul(v, d->mass[k]);
             V x = madd(add(s.position, d->offset[k]), b.u, d->cy);
+            x = madd(x, world(b, d->debit), -1 / c.mass);
             total.p = add(total.p, p);
             total.l = add(total.l, cross(x, p));
             total.energy += .5f * dot(v, p);
             if (k != BODY) {
                 float J = wheelInertia(c, k);
+                if (missing(d, k)) {
+                    float r = k < 2 ? c.frontRadius : c.radius, t = k < 2 ? c.frontTread : c.tread;
+                    J = fmaxf(1e-7f, J - .72f * sq(r) * (.021f + 32 * r * t));
+                }
                 total.l = madd(total.l, d->axle[k], -J * d->omega[k]);
                 total.energy += .5f * J * sq(d->omega[k]);
             }
         }
+    }
+    for (int k = 0; k < g->looseCount; k++) {
+        const Loose *a = g->loose + k;
+        RCLoose q = a->body;
+        V p = mul(q.velocity, q.mass);
+        V L = world(q.basis, had(a->inertia, local(q.basis, q.omega)));
+        total.p = add(total.p, p);
+        total.l = add(total.l, add(cross(q.position, p), L));
+        total.energy += .5f * (dot(p, q.velocity) + dot(L, q.omega));
     }
     return total;
 }
@@ -253,9 +267,86 @@ static void tread(RCSim *g) {
     check("reversing both spins fails to reverse lift", forward + reverse, .0001f);
 }
 
+static void damageLoads(RCSim *g) {
+    pair(g, 2);
+    Driver *a = g->drivers, *b = a + 1;
+    b->car.metal = RC_EYE;
+    a->strikes[2].stop = b->strikes[2].stop = 1.8f;
+    settleDamage(a);
+    settleDamage(b);
+    check("nylon shock eye splits at the overloaded corner", a->w[2].damage.failed - RC_EYE, 0);
+    check("split eye removes spring and damping", cornerSupport(a, 2), 0);
+    check("opposite shock still carries its spring", cornerSupport(a, 3) - 1, 0);
+    check("aluminum eye survives same load", b->w[2].damage.failed, 0);
+    check("aluminum eye still carries most of its spring", cornerSupport(b, 2) < .8f, 0);
+    pair(g, 2);
+    // Sustained light loads must not fracture parts. A second substantial
+    // strike at this same corner should consume more of its remaining life.
+    for (int n = 0; n < 300; n++) {
+        a->strikes[0].wheel.x = .12f;
+        settleDamage(a);
+    }
+    check("no fatigue below endurance floor", a->w[0].damage.arm, 0);
+    a->strikes[0].wheel.x = 2.7f;
+    settleDamage(a);
+    check("one subcritical strike leaves residual wear", a->w[0].damage.arm <= 0 || a->w[0].damage.failed,
+          0);
+    float wear = a->w[0].damage.arm;
+    settleDamage(a);
+    check("no impulse is charged twice", a->w[0].damage.arm - wear, 0);
+    a->strikes[0].wheel.x = 2.7f;
+    settleDamage(a);
+    check("repeated overload breaks the same arm", a->w[0].damage.failed - RC_ARM, 0);
+    check("other arms remain intact", a->w[1].damage.arm + a->w[2].damage.arm + a->w[3].damage.arm, 0);
+}
+// Place a real breakaway body on a glancing course into a stationary
+// car, above the ground. Check both sides independently of the event log.
+static void secondary(RCSim *g, int kind) {
+    pair(g, 2);
+    rc_place(g, 0, 6, 0, 1, 0);
+    rc_place(g, 1, 4, 0, 1, 0);
+    Driver *d = g->drivers + 1;
+    g->drivers[0].strikes[1].wheel = vec(-8, 0, 0);
+    releaseParts(g, 0);
+    int found = 0;
+    for (int k = 0; k < g->looseCount; k++) {
+        if (g->loose[k].body.kind == kind) {
+            g->loose[0] = g->loose[k];
+            found = 1;
+            break;
+        }
+    }
+    check("created requested breakaway body", !found, 0);
+    if (!found)
+        return;
+    g->looseCount = 1;
+    Loose *q = g->loose;
+    RCLoose *p = &q->body;
+    p->distance = 4;
+    RCBasis b = d->state.basis;
+    p->basis = b;
+    p->position = madd(d->w[1].hub, b.f, d->car.frontRadius * 1.003f + p->half.x - .0001f);
+    V velocity = world(b, vec(-7, .65f, .3f));
+    p->velocity = velocity;
+    Balance start = totals(g);
+    looseContacts(g);
+    Balance end = totals(g);
+    V received = mul(d->state.velocity, d->car.mass);
+    V sent = mul(sub(velocity, p->velocity), p->mass);
+    check("loose part creates an actual strike", len(received) < .0001f, 0);
+    check("loose part impulse imbalance (N s)", len(sub(sent, received)), .00001f);
+    check("loose part kinetic energy gain (J)", fmaxf(0, end.energy - start.energy), .00001f);
+    check("loose part strike counted once", rc_loose_hits(g) - 1, 0);
+    if (rc_loose_hits(g)) {
+        RCLooseHit hit = rc_loose_hit(g, 0);
+        check("loose strike identifies part and receiver", hit.driver != 1 || hit.id != p->id, 0);
+        check("recorded impulse matches receiver", len(sub(hit.impulseOnCar, received)), .00001f);
+    }
+}
 static void sweep(RCSim *g) {
     float maxP = 0, maxL = 0, gain = 0, worst = 0;
-    int hits = 0, miss = 0;
+    int hits = 0, miss = 0, releases[3] = {0};
+    float separationP = 0, separationL = 0;
     for (int n = 0; n < 1200; n++) {
         pair(g, 2);
         Driver *a = g->drivers, *b = a + 1;
@@ -281,7 +372,14 @@ static void sweep(RCSim *g) {
             continue;
         }
         hits++;
+        Balance connected = totals(g);
+        releaseParts(g, 0);
+        releaseParts(g, 1);
+        for (int k = 0; k < g->looseCount; k++)
+            releases[g->loose[k].body.kind]++;
         Balance result = totals(g);
+        separationP = fmaxf(separationP, len(sub(result.p, connected.p)));
+        separationL = fmaxf(separationL, len(sub(result.l, connected.l)));
         if (!isfinite(result.energy)) {
             failures++;
             continue;
@@ -292,7 +390,11 @@ static void sweep(RCSim *g) {
         worst = fmaxf(worst, rc_overlap(g, 0, 1));
     }
     printf("Offset, speed and vehicle sweep: %d impacts, %d misses\n", hits, miss);
+    printf("Loose bodies: %d wheels, %d fragments, %d panels\n", releases[0], releases[1], releases[2]);
     check("sweep missing strikes", miss, 0);
+    check("sweep excites every failure type", !releases[0] || !releases[1] || !releases[2], 0);
+    check("separation linear momentum error (kg m/s)", separationP, .00005f);
+    check("separation angular momentum error (kg m2/s)", separationL, .00005f);
     check("sweep max linear momentum error (kg m/s)", maxP, .0003f);
     check("sweep max angular momentum error (kg m2/s)", maxL, .001f);
     check("sweep max kinetic energy gain (J)", gain, .0001f);
@@ -314,6 +416,9 @@ int main(void) {
     shellCrash(g);
     shockTransfer(g);
     tread(g);
+    damageLoads(g);
+    for (int kind = 0; kind < 3; kind++)
+        secondary(g, kind);
     sweep(g);
 #endif
     rc_free(g);

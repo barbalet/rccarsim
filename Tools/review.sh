@@ -24,4 +24,11 @@ if [ "$status" -le 1 ] && [ -f "$review_dir/Crossings.json" ]; then
     .build/release/Tenfold --inspect "$review_dir"
 fi
 if [ "$status" -ne 0 ]; then exit "$status"; fi
+for model in 1 2 3 4 5 6 7 8 9 10 11; do
+    .build/release/Tenfold --mesh-audit "$review_dir/Crossings-$model.json" --model "$model" > "$review_dir/Audit-$model.txt" || status=$?
+    cat "$review_dir/Audit-$model.txt"
+done
+if [ "$status" -ne 0 ]; then exit "$status"; fi
+.build/release/Tenfold --breakaway "$review_dir" --movies
+.build/release/Tenfold --damage "$review_dir" --movies
 .build/release/Tenfold --export "$review_dir" --catalog --movies

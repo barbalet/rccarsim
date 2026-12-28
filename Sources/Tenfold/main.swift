@@ -1,6 +1,14 @@
 import AppKit
 
-if let i = CommandLine.arguments.firstIndex(of: "--inspect") {
+if let i = CommandLine.arguments.firstIndex(of: "--breakaway") {
+  _ = NSApplication.shared
+  let output = URL(fileURLWithPath: CommandLine.arguments[i + 1], isDirectory: true)
+  try Capture().breakawayReview(output, movies: CommandLine.arguments.contains("--movies"))
+} else if let i = CommandLine.arguments.firstIndex(of: "--damage") {
+  _ = NSApplication.shared
+  let output = URL(fileURLWithPath: CommandLine.arguments[i + 1], isDirectory: true)
+  try Capture().damageReview(output, movies: CommandLine.arguments.contains("--movies"))
+} else if let i = CommandLine.arguments.firstIndex(of: "--inspect") {
   _ = NSApplication.shared
   let output = URL(fileURLWithPath: CommandLine.arguments[i + 1], isDirectory: true)
   let input = output.appendingPathComponent("Crossings.json")
@@ -13,7 +21,10 @@ if let i = CommandLine.arguments.firstIndex(of: "--inspect") {
   }
 } else if let i = CommandLine.arguments.firstIndex(of: "--mesh-audit") {
   let file = CommandLine.arguments.dropFirst(i + 1).first.map { URL(fileURLWithPath: $0) }
-  exit(auditRaceMeshes(output: file) ? 0 : 1)
+  let model =
+    CommandLine.arguments.firstIndex(of: "--model").flatMap { Int(CommandLine.arguments[$0 + 1]) }
+    ?? 0
+  exit(auditRaceMeshes(output: file, model: model) ? 0 : 1)
 } else if let i = CommandLine.arguments.firstIndex(of: "--web") {
   try webAssets(CommandLine.arguments[i + 1])
 } else if let i = CommandLine.arguments.firstIndex(of: "--export") {

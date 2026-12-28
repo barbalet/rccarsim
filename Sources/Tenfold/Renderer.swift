@@ -27,6 +27,11 @@ final class Renderer {
   private var depth: MTLDepthStencilState!
   private var venue: Part!, shadow: Part!, kits = [Kit]()
   private var revision = -1
+  private var linkVariants = [Int: Part]()
+  private var shells = [Int: Part](), pieces = [Int: Part]()
+  var crashCamera: (eye: V, target: V, up: V, fov: Float)?
+  var cutAngle: Float = 0
+  var comparison = false
   var wheelMarks = [(CGPoint, String)]()
   var firstOnLeft = true
   var inspection: InspectionShot?
@@ -65,6 +70,9 @@ final class Renderer {
   }
   private func assemble(_ session: Session) {
     revision = session.revision
+    linkVariants.removeAll()
+    shells.removeAll()
+    pieces.removeAll()
     let detail = session.garage
     if detail {
       var floor = Mesh()
@@ -122,7 +130,24 @@ final class Renderer {
       let forward = v(a.forward)
       let n = v(a.normal)
       shiftY = 0.025
-      if let shot = inspection {
+      if let custom = crashCamera {
+        (eye, target, up, fov) = custom
+        shiftY = 0
+      } else if let j = session.damageCorner {
+        let car = frame.field[session.focus]
+        let spec = kits[session.focus].car
+        let b = car.s.basis
+        let side: Float = j % 2 == 0 ? -1 : 1
+        let front: Float = j < 2 ? 1 : -1
+        let hub = v(car.wheels[j].hub)
+        target =
+          hub - v(b.r) * (side * spec.axle * 0.22) + v(b.u) * (0.004 - car.wheels[j].travel * 0.54)
+        let dir = v(b.f) * front * cos(cutAngle) + v(b.r) * sin(cutAngle) * side
+        eye = target + (dir + v(b.u) * 0.62) * (spec.axle * (comparison ? 1.06 : 1.64))
+        up = v(b.u)
+        fov = 0.60
+        shiftY = 0
+      } else if let shot = inspection {
         (eye, target, up, fov) = shot.camera(session, close: isolate)
         shiftY = 0
       } else if let hit = session.impact {
@@ -208,7 +233,8 @@ final class Renderer {
       vp: projection * view, model: matrix_identity_float4x4, eye: SIMD4(eye, garage ? 0 : 1),
       params: SIMD4(shiftX, shiftY, c.length, c.width))
     inspectionVP = u.vp
-    pass.colorAttachments[0].clearColor = isolate ? MTLClearColorMake(0.24, 0.28, 0.34, 1) : sky
+    pass.colorAttachments[0].clearColor =
+      (isolate || session.damageCorner != nil) ? MTLClearColorMake(0.24, 0.28, 0.34, 1) : sky
     let command = queue.makeCommandBuffer()!
     let encoder = command.makeRenderCommandEncoder(descriptor: pass)!
     encoder.setRenderPipelineState(pipeline)
@@ -219,23 +245,48 @@ final class Renderer {
       encoder.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
       encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: part.count)
     }
-    if !isolate { draw(venue, matrix_identity_float4x4) }
+    if !isolate && session.damageCorner == nil { draw(venue, matrix_identity_float4x4) }
     for (i, car) in frame.field.enumerated() {
-      if car.s.done != 0 { continue }
+      if !car.s.onTrack { continue }
       let kit = kits[i]
       let spec = kit.car
       let b = car.s.basis
       let poses = CarGeometry.matrices(spec, car, garage: garage)
+      var body = kit.body
+      if car.s.torn != 0 && !session.bodyOff {
+        let key = i * 4 + Int(car.s.torn)
+        if shells[key] == nil {
+          shells[key] = Part(device, .body(spec, false, false, torn: car.s.torn))
+        }
+        body = shells[key]!
+      }
+      func links(_ j: Int) -> Part {
+        let failed = car.wheels[j].damage.failed
+        let detail = session.damageCorner != nil || garage
+        if failed == 0 && session.damageCorner == nil { return kit.links[j] }
+        let key = ((i * 4 + j) * 16 + Int(failed)) * 2 + (detail ? 1 : 0)
+        if let part = linkVariants[key] { return part }
+        let part = Part(device, .suspension(spec, j, detail, failed))
+        linkVariants[key] = part
+        return part
+      }
+      if let j = session.damageCorner {
+        if i == session.focus {
+          draw(links(j), poses[2 + 2 * j])
+          if car.hasWheel(j) { draw(j < 2 ? kit.front : kit.rear, poses[1 + 2 * j]) }
+        }
+        continue
+      }
       if let shot = inspection, isolate {
         guard i == shot.a || i == shot.b else { continue }
         let part = i == shot.a ? shot.partA : shot.partB
         let index = (part - 1) / 2
         if part == 0 {
-          draw(kit.body, poses[0])
+          draw(body, poses[0])
         } else if part % 2 == 0 {
-          draw(kit.links[index], poses[part])
+          draw(links(index), poses[part])
         } else {
-          draw(index < 2 ? kit.front : kit.rear, poses[part])
+          if car.hasWheel(index) { draw(index < 2 ? kit.front : kit.rear, poses[part]) }
         }
         continue
       }
@@ -249,15 +300,30 @@ final class Renderer {
             plane, cross(v(a.normal), lateral) * spec.length * 0.51, v(a.normal),
             lateral * spec.width * 0.54))
       }
-      draw(kit.body, poses[0])
+      draw(body, poses[0])
       for j in car.wheels.indices {
-        if garage {
+        if garage && car.hasWheel(j) {
           let r = j < 2 ? spec.frontRadius : spec.radius
           let center = poses[1 + 2 * j].columns.3
           draw(shadow, xf(V(center.x, 0.0004, center.z), X * r * 0.66, Y, Z * spec.tread * 0.61))
         }
-        draw(j < 2 ? kit.front : kit.rear, poses[1 + 2 * j])
-        draw(kit.links[j], poses[2 + 2 * j])
+        if car.hasWheel(j) { draw(j < 2 ? kit.front : kit.rear, poses[1 + 2 * j]) }
+        draw(links(j), poses[2 + 2 * j])
+      }
+    }
+    if !isolate && session.damageCorner == nil {
+      for p in frame.loose {
+        let kit = kits[Int(p.owner)]
+        if pieces[Int(p.id)] == nil { pieces[Int(p.id)] = Part(device, p.mesh(kit.car)) }
+        let road = rc_road(session.sim, p.distance)
+        let normal = v(road.normal)
+        let pos = v(p.position)
+        let ground = pos - normal * (simd_dot(pos - v(road.center), normal) - 0.003)
+        let size = v(p.half)
+        draw(
+          shadow,
+          xf(ground, v(road.forward) * max(size.x, size.y) * 0.78, normal, v(road.right) * size.z))
+        draw(pieces[Int(p.id)]!, p.model)
       }
     }
     wheelMarks.removeAll(keepingCapacity: true)

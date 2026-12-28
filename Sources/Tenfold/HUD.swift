@@ -98,7 +98,7 @@ final class HUD {
     guard show else { return }
     for j in g.frame.field.indices.reversed() {
       let s = g.frame.field[j].s
-      if s.done != 0 { continue }
+      if !s.onTrack { continue }
       let p = point(v(s.position))
       let d: CGFloat = j == g.focus ? 6 : 4
       box(rect(p.x - d - 1, p.y - d - 1, 2 * d + 2, 2 * d + 2), j == g.focus ? white : black, d + 1)
@@ -115,6 +115,13 @@ final class HUD {
     cg.saveGState()
     cg.scaleBy(x: scale, y: scale)
     if game.garage { garage() } else if game.hud { race() }
+    if game.inShop {
+      let x = W / 2 - 155
+      let y = H / 2 - 245
+      box(rect(x, y, 310, 490), panels, 12)
+      tag("PIT STOP    /    REPLACE FAILED PARTS", x + 14, y + 17, 0xffac5d)
+      shop(x, y + 50)
+    }
     cg.restoreGState()
   }
   func garage() {
@@ -208,7 +215,8 @@ final class HUD {
     let action = rect(W - 256, deck + 38, 228, 64)
     box(action, action.contains(pointer) ? 0xe3ff83 : lime, 8)
     text(
-      g.mode == 3 ? "Watch race   →" : "Start driving   →", action.midX, action.midY - 13, 20,
+      g.mode == 3 ? "Watch race   →" : g.needed != 0 ? "Repair car   →" : "Start driving   →",
+      action.midX, action.midY - 13, 20,
       black, .bold, false, 0.5)
     hits.append(Hit(rect: action) { g.enter(true) })
   }
@@ -216,12 +224,19 @@ final class HUD {
     let g = game
     let left = W - 329
     box(rect(left, 84, 309, H - 247), panels, 12, 0.98)
-    let groups = [0..<8, 8..<15, 15..<22]
-    for i in 0..<3 {
+    let groups = [0..<8, 8..<15, 15..<22, 22..<22]
+    for i in groups.indices {
       button(
-        ["Power", "Springs", "Chassis"][i], rect(left + 12 + CGFloat(i) * 96, 98, 90, 32),
+        ["Power", "Springs", "Chassis", "Parts"][i], rect(left + 9 + CGFloat(i) * 74, 98, 69, 32),
         g.page == i
-      ) { g.page = i }
+      ) {
+        g.page = i
+        if i == 3 { g.selectRepair() }
+      }
+    }
+    if g.page == 3 {
+      shop(left, 142)
+      return
     }
     var hint = "Hover over a part to see how it affects the car."
     for (j, i) in groups[g.page].enumerated() {
@@ -314,10 +329,11 @@ final class HUD {
     text(top, W * 0.48, 15, 24, white, .bold, true, 0.5)
     if !isExport {
       button(
-        g.impact != nil ? "Exit close-up" : "C   " + cameraNames[g.camera],
+        g.impact != nil || g.damageCorner != nil ? "Exit close-up" : "C   " + cameraNames[g.camera],
         rect(W - 410, 13, 138, 36)
       ) {
         g.impact = nil
+        g.damageCorner = nil
         g.showcase = false
         g.speed = 1
         g.camera = (g.camera + 1) % cameraNames.count
@@ -356,17 +372,37 @@ final class HUD {
         let lap =
           e.target == 0
           ? "\(state.lap)" : state.done != 0 ? "END" : "\(min(state.lap+1,e.target))/\(e.target)"
-        text(lap, 234, y + 6, 13, white, .medium, true, 1)
+        let service = state.service > 0
+        let damaged = f.field[i].wheels.contains { $0.damage.failed != 0 }
+        text(
+          service ? String(format: "PIT %.0f", ceil(state.service)) : damaged ? "DAMAGE" : lap, 234,
+          y + 6, 13, damaged ? 0xffad53 : white, .medium, true, 1)
         if g.review {
           hits.append(
             Hit(rect: r) {
               g.impact = nil
               g.showcase = false
+              g.damageCorner = nil
               g.focus = i
             })
         }
       }
-      if g.camera != 2 {
+      if let j = g.damageCorner {
+        let d = car.wheels[j].damage
+        let metal = rc_material(rc_car(g.sim, Int32(focus)), Int32(j))
+        box(rect(W - 247, 83, 228, 210), 0x0c1119, 9, 0.94)
+        tag(parts[j] + "    /    PART DAMAGE", W - 231, 99, lime)
+        for k in componentNames.indices {
+          let alloy = metal & (1 << k) != 0
+          let failed = d.failed & (1 << k) != 0
+          let wear = [d.arm, d.link, d.eye, d.pivot][k]
+          let y = CGFloat(125 + k * 40)
+          text(componentNames[k], W - 231, y, 14, white, .semibold)
+          tag(alloy ? "ALUMINUM" : "NYLON", W - 231, y + 17, alloy ? 0x68c9ff : sub)
+          let status = failed ? (alloy ? "BENT" : "SPLIT") : String(format: "%.0f%%", wear * 100)
+          text(status, W - 33, y + 6, 14, failed ? 0xffac5d : white, .semibold, true, 1)
+        }
+      } else if g.camera != 2 {
         box(rect(W - 222, 83, 201, 159), 0x0c1119, 9, 0.88)
         map(rect(W - 204, 94, 166, 115), true)
         tag("BEST   " + (s.best > 0 ? timeText(s.best) : "—"), W - 198, 214)
@@ -396,6 +432,16 @@ final class HUD {
             rect(x, yy + 18, min(74, CGFloat(w.normal) * 7), 4), w.normal > 10 ? 0xff9d37 : lime, 2)
         }
       }
+    }
+    if g.impact == nil && !car.faults.isEmpty {
+      let items = car.faults
+      let row = lower - 56
+      box(rect(W / 2 - 205, row, 410, 39), 0x231b18, 8, 0.96)
+      let status = s.service > 0 ? String(format: "Repair   %.1f s", s.service) : "Damage"
+      text(
+        status + "   /   " + items.prefix(2).joined(separator: "   ·   ")
+          + (items.count > 2 ? "  +\(items.count-2)" : ""), W / 2, row + 11, 14, 0xffb761, .bold,
+        false, 0.5)
     }
     if e.phase == 0 {
       text("\(Int(ceil(e.countdown)))", W / 2, H * 0.35, 88, lime, .black, true, 0.5)
@@ -449,17 +495,25 @@ final class HUD {
         timeText(Float(g.playhead)) + " / " + timeText(Float(g.duration)), 28, lower + 53, 12,
         white, .medium, true)
       if !isExport {
-        button("↶  5 s", rect(207, lower + 42, 67, 34)) { g.seek(g.playhead - 5) }
-        button(String(format: "%g×", g.speed), rect(282, lower + 42, 67, 34)) {
+        button("↶  5 s", rect(177, lower + 42, 57, 34)) { g.seek(g.playhead - 5) }
+        button(String(format: "%g×", g.speed), rect(241, lower + 42, 58, 34)) {
           g.speed = g.speed == 2 ? 0.25 : g.speed * 2
         }
-        button("Next incident", rect(358, lower + 42, 119, 34)) {
+        button("Next incident", rect(306, lower + 42, 108, 34)) {
           g.jumpToIncident()
         }
-        button("Wheel hit   ¼×", rect(485, lower + 42, 137, 34)) { g.wheelReplay() }
+        button("Wheel hit", rect(421, lower + 42, 86, 34)) { g.wheelReplay() }
+        if !g.breakEvents.isEmpty {
+          button("F  Debris", rect(617, lower + 42, 87, 34)) { g.debrisReplay() }
+        }
+        if !g.failures.isEmpty {
+          button("D  Damage", rect(514, lower + 42, 96, 34), g.damageCorner != nil) {
+            g.damageReplay()
+          }
+        }
       }
       tag("●  HITS  \(e.collisions)", W - 482, lower + 53, 0xff775d)
-      tag("●  WHEEL  \(e.wheelHits)", W - 373, 0xff7dda)
+      tag("●  WHEEL  \(e.wheelHits)", W - 373, lower + 53, 0xff7dda)
       tag("●  RAIL  \(e.barriers)", W - 258, lower + 53, 0xffc756)
       tag("●  RECOVERIES  \(f.field.reduce(0){$0+$1.s.recoveries})", W - 159, lower + 53, 0x43cffd)
     } else {
@@ -499,6 +553,7 @@ final class HUD {
         ) {
           if g.canAdvance {
             rc_next(g.sim)
+            g.revision += 1
             g.frame = Frame(g.sim)
           } else if g.review {
             g.seek(0)

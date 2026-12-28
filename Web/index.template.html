@@ -23,7 +23,7 @@ small,.mono{font:600 12px ui-monospace,monospace;color:#abbaCC;line-height:1.6}
 #description{position:absolute;bottom:135px;left:max(23%,220px);width:52%;text-shadow:1px 1px 4px black}
 #spec{font:600 12px ui-monospace,monospace;color:#d5dee8}
 #setup{right:2%;top:81px;bottom:120px;width:300px}#setup section{display:flex;align-items:center;gap:5px;margin:5px 0}
-#setup section button{padding:6px 11px}#setup section label{font-size:13px;margin-right:auto}#setup section small{color:white}
+#setup>button{padding:9px 7px}#setup section button{padding:6px 11px}#setup section label{font-size:13px;margin-right:auto}#setup section small{color:white}
 #time{font-weight:700;font-size:19px}
 #telemetry{right:2%;bottom:125px;width:205px}#telemetry b{font-size:28px}
 #banner{position:absolute;top:13%;left:50%;transform:translateX(-50%);color:var(--lime);font-weight:900;font-size:22px;text-align:center;padding:10px 16px;background:var(--glass);border-radius:10px;pointer-events:none}
@@ -35,6 +35,10 @@ input{width:100%;accent-color:var(--lime)}#timeline{position:absolute;top:5px;le
 [hidden]{display:none!important}
 @media(max-width:1060px){footer{padding:10px 13px;gap:7px}button,select{padding:8px}#description{font-size:12px}#track,#format{max-width:260px}header small{display:none}#list{padding:10px}.go{font-size:14px;padding:14px}#setup{width:271px}}
 @media(max-height:640px){#description{display:none}#heading{top:70px}#list{top:69px;bottom:105px}footer{min-height:90px}}
+#setup.pit{left:50%;transform:translateX(-50%);z-index:3;background:#121720}
+#setup section button{flex:1}.shop{display:grid;grid-template-columns:1.28fr 1fr 1fr;gap:5px;align-items:center;margin:12px 0}
+.shop small{font-size:10px}.shop button{padding:8px 4px}.shop button:disabled{background:none;color:var(--lime);cursor:default}
+.shop label{font-size:13px}.shop .broken,.shop .broken small{color:#ffaf60}
 </style>
 <canvas id="view"></canvas>
 <header><strong><i>///</i>TENFOLD</strong><small id="session">1/10 • WEBASSEMBLY</small><span class="spacer"></span><div id="time" class="mono"></div><div id="controls"></div></header>

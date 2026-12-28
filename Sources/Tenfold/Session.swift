@@ -14,14 +14,29 @@ extension RCIncident {
     return parts[Int(partA)] + " × " + parts[Int(partB)]
   }
 }
+let componentNames = ["Lower arm", "Toe link", "Shock eye", "Arm pivot"]
+extension RCState {
+  var onTrack: Bool { done == 0 && service <= 0 }
+}
 struct CarFrame {
   var s: RCState
   var wheels: [RCWheel]
+  var faults: [String] {
+    let lost = (0..<4).compactMap { hasWheel($0) ? nil : parts[$0] + " wheel" }
+    return lost + (s.torn == 0 ? [] : ["Body shell"])
+      + wheels.enumerated().flatMap { j, w in
+        componentNames.indices.compactMap { k in
+          w.damage.failed & (1 << k) == 0 ? nil : parts[j] + " " + componentNames[k]
+        }
+      }
+  }
 }
 struct Frame {
+  var loose: [RCLoose]
   var event: RCEvent
   var field: [CarFrame]
   init(_ sim: OpaquePointer) {
+    loose = (0..<rc_loose_count(sim)).map { rc_loose(sim, $0) }
     event = rc_event(sim)
     field = (0..<rc_event(sim).count).map { i in
       CarFrame(s: rc_state(sim, i), wheels: (0..<4).map { rc_wheel(sim, i, $0) })
@@ -35,6 +50,11 @@ final class Session {
   var setup = false, bodyOff = false, garage = true, paused = false, assist = true
   var angle: Float = 1.00, elevation: Float = 0.24, zoom: Float = 1
   var impact: RCIncident?
+  var damageCorner: Int?
+  private var selectedFailure = -1
+  var breakEvents = [BreakEvent]()
+  private var breakIndex = -1
+  var failures = [(tick: Int, driver: Int, corner: Int)]()
   var showcase = false, bench = false
   var tape = [Frame](), markers = [(Float, String)]()
   var playhead: Double = 0, speed = 1.0, residual = 0.0
@@ -43,19 +63,85 @@ final class Session {
   var hud: Bool = true
   var info: RCCourse { rc_course(sim) }
   var courseMap = [V]()
-  var selected: RCCar { cars[car] }
+  var selected: RCCar { rc_owned(sim, Int32(car), cars[car]) }
+  let persistent: Bool
+  var pitCorner = 0, buySpare = false, shopNotice = ""
+  private var savedRevision: Int32 = 0
+  private let saveKey = "Tenfold.parts.v1"
+  var needed: Int32 { rc_needed(sim, Int32(car)) }
+  var inShop: Bool {
+    !garage && !review
+      && (frame.field[0].s.service > 0
+        || (frame.field[0].s.done != 0 && frame.event.leg < frame.event.legs))
+      && needed != 0
+  }
+  func damaged(_ j: Int) -> Bool { needed & ((15 << (4 * j)) | (1 << (16 + j))) != 0 }
+  func selectRepair() {
+    pitCorner = (0..<4).first(where: damaged) ?? pitCorner
+    buySpare = false
+    shopNotice = ""
+  }
+  func save() {
+    guard persistent && savedRevision != rc_revision(sim) else { return }
+    var record = [Int32](repeating: 0, count: Int(RC_SAVE_WORDS))
+    rc_save(sim, &record)
+    UserDefaults.standard.set(record.withUnsafeBytes { Data($0) }, forKey: saveKey)
+    savedRevision = rc_revision(sim)
+  }
+  func trade(_ part: Int, _ alloy: Bool) {
+    let before = rc_credits(sim)
+    guard
+      rc_trade(
+        sim, Int32(car), Int32(pitCorner), Int32(part), alloy ? 1 : 0, garage && buySpare ? 1 : 0)
+        > 0
+    else {
+      shopNotice = "Insufficient credits"
+      return
+    }
+    save()
+    if garage { prepare() }
+    if needed != 0 && !damaged(pitCorner) && !buySpare { selectRepair() }
+    let cost = before - rc_credits(sim)
+    shopNotice =
+      cost == 0
+      ? "Fitted from stock" : (buySpare ? "Stocked" : "Fitted") + "  −" + String(cost) + " cr"
+  }
   var duration: Double { Double(max(0, tape.count - 1)) / 600 }
   var review: Bool { !garage && mode == 3 }
   var canAdvance: Bool { frame.event.phase == 2 && frame.event.leg < frame.event.legs }
-  init() { prepare() }
+  init(persistent: Bool = false) {
+    self.persistent = persistent
+    if persistent, let data = UserDefaults.standard.data(forKey: saveKey),
+      data.count == Int(RC_SAVE_WORDS) * 4
+    {
+      var record = [Int32](repeating: 0, count: Int(RC_SAVE_WORDS))
+      _ = record.withUnsafeMutableBytes { data.copyBytes(to: $0) }
+      _ = rc_load(sim, &record)
+      savedRevision = rc_revision(sim)
+    }
+    prepare()
+  }
   deinit { rc_free(sim) }
   func prepare() {
-    rc_start(sim, selected, Int32(region), garage ? 0 : Int32(mode))
+    shopNotice = ""
+    if !garage && rc_start_owned(sim, Int32(car), selected, Int32(region), Int32(mode)) == 0 {
+      garage = true
+      setup = true
+      bodyOff = true
+      page = 3
+      selectRepair()
+    }
+    if garage { rc_start(sim, selected, Int32(region), 0) }
     courseMap = stride(from: 0, to: Int(info.count), by: 6).map {
       v(rc_sample(sim, Int32($0)).center)
     }
     revision += 1
     frame = Frame(sim)
+    if garage && needed != 0 {
+      for j in 0..<4 { frame.field[0].wheels[j].damage.failed = (needed >> (4 * j)) & 15 }
+      frame.field[0].s.lost = (needed >> 16) & 15
+      frame.field[0].s.torn = rc_torn(sim, Int32(car))
+    }
     focus = 0
     playhead = 0
     impact = nil
@@ -66,14 +152,33 @@ final class Session {
     throttle = 0
     steer = 0
     tape.removeAll()
+    damageCorner = nil
+    breakEvents.removeAll()
+    breakIndex = -1
+    failures.removeAll()
+    selectedFailure = -1
     markers.removeAll()
     if review {
       tape.append(frame)
       for _ in 1...108000 {
         rc_tick(sim, RCInput())
         let next = Frame(sim)
+        for (id, car) in next.field.enumerated() {
+          for (j, w) in car.wheels.enumerated() where w.damage.failed != 0 {
+            if w.damage.failed != tape.last!.field[id].wheels[j].damage.failed {
+              failures.append((tape.count, id, j))
+            }
+          }
+        }
+        breakEvents += BreakEvent.scan(sim, region, tape.count, next.loose)
         tape.append(next)
         if next.event.phase == 2 { break }
+      }
+      breakEvents.sort { $0.impulse > $1.impulse }
+      var seen = Set<Int>()
+      breakEvents = breakEvents.filter { e in
+        let key = e.recipient.map { Int(e.part.id) * 16 + Int($0) } ?? (-e.tick)
+        return seen.insert(key).inserted
       }
       for i in 0..<rc_incident_count(sim) {
         let incident = rc_incident(sim, i)
@@ -100,7 +205,38 @@ final class Session {
       return hit.kind == 0 && time >= hit.time && time - hit.time < 0.38 ? hit : nil
     }
   }
+  func debrisReplay() {
+    guard !breakEvents.isEmpty else { return }
+    breakIndex = (breakIndex + 1) % breakEvents.count
+    let e = breakEvents[breakIndex]
+    damageCorner = nil
+    impact = nil
+    showcase = false
+    camera = 3
+    revision += 1
+    focus = e.driver
+    speed = 0.05
+    paused = false
+    seek(Double(e.tick - 36) / 600)
+  }
+  func damageReplay() {
+    guard !failures.isEmpty else { return }
+    if damageCorner != nil && failures.indices.contains(selectedFailure) {
+      selectedFailure = (selectedFailure + 1) % failures.count
+    } else {
+      selectedFailure = failures.firstIndex(where: { Double($0.tick) > playhead * 600 }) ?? 0
+    }
+    let next = failures[selectedFailure]
+    impact = nil
+    showcase = false
+    focus = next.driver
+    damageCorner = next.corner
+    speed = 0.05
+    paused = false
+    seek(Double(next.tick - 24) / 600)
+  }
   func selectImpact(_ hit: RCIncident) {
+    damageCorner = nil
     impact = hit
     focus = Int(hit.first)
     camera = 4
@@ -128,6 +264,7 @@ final class Session {
     }
   }
   func jumpToIncident() {
+    damageCorner = nil
     showcase = false
     impact = nil
     if let index = markers.firstIndex(where: { Double($0.0) > playhead + 0.55 })
@@ -141,9 +278,10 @@ final class Session {
     guard !tape.isEmpty else { return }
     playhead = min(duration, max(0, time))
     frame = tape[Int((playhead * 600).rounded())]
-    if frame.field[focus].s.done != 0 && frame.event.phase != 2 {
+    if !frame.field[focus].s.onTrack && frame.event.phase != 2 {
+      damageCorner = nil
       focus =
-        frame.field.indices.filter { frame.field[$0].s.done == 0 }.min(by: {
+        frame.field.indices.filter { frame.field[$0].s.onTrack }.min(by: {
           frame.field[$0].s.rank < frame.field[$1].s.rank
         }) ?? 0
     }
@@ -193,9 +331,16 @@ final class Session {
         rc_tick(sim, ctl)
         residual -= 1
       }
+      let wasWaiting = inShop
+      let old = frame.field[0].s.repairs
       frame = Frame(sim)
+      if inShop && !wasWaiting { selectRepair() }
+      if old != frame.field[0].s.repairs { revision += 1 }
+      save()
       if frame.field[focus].s.done != 0 && frame.event.phase != 2 {
-        focus = frame.field.indices.filter { frame.field[$0].s.done == 0 }
+        damageCorner = nil
+        focus =
+          frame.field.indices.filter { frame.field[$0].s.onTrack }
           .min(by: { frame.field[$0].s.rank < frame.field[$1].s.rank }) ?? 0
       }
     }

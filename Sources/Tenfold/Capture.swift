@@ -160,11 +160,11 @@ extension Capture {
         game.speed = 1
         game.seek(t)
         let f = game.frame!
-        if t >= nextCut || f.field[game.focus].s.done != 0 && f.event.phase != 2 {
+        if t >= nextCut || !f.field[game.focus].s.onTrack && f.event.phase != 2 {
           let current = game.camera
           game.camera = t < 3 ? 4 : [4, 4, 0, 1, 4, 3, 2, 0, 4, 1][Int(t / 4) % 10]
           if (current == 2) != (game.camera == 2) { game.revision += 1 }
-          let active = f.field.indices.filter { f.field[$0].s.done == 0 }
+          let active = f.field.indices.filter { f.field[$0].s.onTrack }
           game.focus = active.min(by: { f.field[$0].s.rank < f.field[$1].s.rank }) ?? 0
           if t >= 3,
             let marker = game.markers.firstIndex(where: {
@@ -257,8 +257,8 @@ extension Capture {
 
       \(name(g.info.surface)), \(String(format:"%.2f",g.info.length)) m per lap. \(e.collisions) car contacts, \(e.barriers) rail contacts and \(total) \(total == 1 ? "recovery" : "recoveries").
 
-      | Place | Vehicle | Laps | Best lap | Finish | Top speed | Longest flight | Recoveries |
-      |---|---|---|---|---|---|---|---|
+      | Place | Vehicle | Laps | Best lap | Finish | Top speed | Longest flight | Recoveries | Repairs |
+      |---|---|---|---|---|---|---|---|---|
 
       """
     for i in f.field.indices.sorted(by: { f.field[$0].s.rank < f.field[$1].s.rank }) {
@@ -266,7 +266,21 @@ extension Capture {
       let peak = g.tape.lazy.map { $0.field[i].s.speed }.max()!
       notes +=
         "| \(s.rank) | \(label(Int32(i))) | \(s.lap) | \(timeText(s.best)) | \(timeText(s.finish)) | "
-        + String(format: "%.1f km/h | %.2f s | %d |\n", peak * 3.6, s.maxAir, s.recoveries)
+        + String(
+          format: "%.1f km/h | %.2f s | %d | %d |\n", peak * 3.6, s.maxAir, s.recoveries, s.repairs)
+    }
+    if !g.failures.isEmpty {
+      notes +=
+        "\n| Replay tick | Vehicle | Corner | Part | Material | Failure |\n|---|---|---|---|---|---|\n"
+      for (tick, id, j) in g.failures {
+        let after = g.tape[tick].field[id].wheels[j].damage.failed
+        let before = g.tape[tick - 1].field[id].wheels[j].damage.failed
+        for k in componentNames.indices where (after & ~before & (1 << k)) != 0 {
+          let alloy = rc_material(rc_car(g.sim, Int32(id)), Int32(j)) & (1 << k) != 0
+          notes += "| \(tick) | \(label(Int32(id))) | \(parts[j]) | \(componentNames[k]) | "
+          notes += alloy ? "Aluminum | Bent |\n" : "Nylon | Split |\n"
+        }
+      }
     }
     notes +=
       "\n| Replay time | Event | Vehicles | At | Speed | Parts | Impulse |\n|---|---|---|---|---|---|---|\n"

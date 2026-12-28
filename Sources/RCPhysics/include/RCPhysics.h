@@ -8,8 +8,12 @@ extern "C" {
 #define RC_DRIVERS 10
 #define RC_TRACKS 3
 #define RC_CARS 12
-#define RC_TUNES 22
+#define RC_TUNES 26
+// One material bit per component family. The same bits identify failed parts.
+enum { RC_ARM = 1, RC_LINK = 2, RC_EYE = 4, RC_PIVOT = 8 };
 #define RC_MODES 4
+#define RC_LOOSE_MAX 64
+enum { RC_TIRE = 0, RC_SHARD = 1, RC_PANEL = 2 };
 typedef struct {
     float x, y, z;
 } RCVec;
@@ -21,14 +25,21 @@ typedef struct {
 } RCInput;
 typedef struct {
     const char *name, *family, *description;
-    int shape, drive, motor, tire, diff, paint, rim;
+    int shape, drive, motor, tire, diff, paint, rim, metal, fittings;
     float mass, base, width, length, height, front, cg, axle, radius, tread, frontRadius, frontTread;
     float springF, springR, damperF, damperR, droop, ride, bar, camber, toe;
     float pinion, spur, internal, clutch, split, rate, brake, maxSteer, drag, wing, capacity;
 } RCCar;
+// Permanent overload from zero to one. Angles include recoverable flex.
+typedef struct {
+    float arm, link, eye, pivot;
+    float toe, lean;
+    int failed;
+} RCDamage;
 typedef struct {
     float spin, rpm, angle, camber, travel, normal, longitudinal, lateral, slip, slipAngle;
     RCVec hub;
+    RCDamage damage;
 } RCWheel;
 typedef struct {
     RCVec position;        // body reference, coincides with combined COM at nominal ride height
@@ -36,7 +47,9 @@ typedef struct {
     RCBasis basis;
     float distance, offset, gap, speed, motorRPM, current, volts, charge, temperature, steer;
     float impact, time, best, last, triple, finish, airTime, maxAir;
-    int lap, rank, contacts, recoveries, done;
+    int lost, torn; // missing wheel bits FL..RR and shell bits front/rear
+    float service;  // seconds remaining off track for repairs
+    int lap, rank, contacts, recoveries, done, repairs;
     RCInput input;
 } RCState;
 typedef struct {
@@ -64,7 +77,43 @@ typedef struct {
     RCVec point;
     RCVec impulseOnSecond; // world N s, equal and opposite on the first car
 } RCIncident;
+// Loose bodies are separate from the source car. id is stable across
+// compaction of the live pool. For panels, corner 0/1 means front/rear.
+typedef struct {
+    RCVec position, velocity, omega, half;
+    RCBasis basis;
+    float mass, age, distance, releaseImpulse;
+    int id, owner, kind, corner, part;
+} RCLoose;
+typedef struct {
+    RCVec point, impulseOnCar;
+    float speed;
+    int id, driver, part;
+} RCLooseHit;
 typedef struct RCSim RCSim;
+// Per-model stock. Slots 0..3 are arm, link, eye and pivot, 4 wheel, 5 shell.
+enum { RC_SAVE_WORDS = 2 + RC_CARS * 12 };
+typedef struct {
+    int fitted, broken, nylon, alloy, price, upgrade;
+} RCPart;
+int rc_material(RCCar car, int corner);
+int rc_credits(const RCSim *g);
+int rc_revision(const RCSim *g);
+int rc_torn(const RCSim *g, int model);
+int rc_needed(const RCSim *g, int model);
+RCPart rc_part(const RCSim *g, int model, int corner, int part);
+int rc_trade(RCSim *g, int model, int corner, int part, int metal, int spare);
+RCCar rc_owned(const RCSim *g, int model, RCCar car);
+int rc_start_owned(RCSim *g, int model, RCCar car, int course, int mode);
+void rc_save(const RCSim *g, int32_t *words);
+int rc_load(RCSim *g, const int32_t *words);
+int rc_loose_count(const RCSim *sim);
+RCLoose rc_loose(const RCSim *sim, int index);
+int rc_loose_hits(const RCSim *sim);
+RCLooseHit rc_loose_hit(const RCSim *sim, int index);
+RCVec rc_panel_center(RCCar car, int end);
+RCVec rc_panel_half(RCCar car, int end);
+RCVec rc_shard_half(int part);
 // One entry per interacting pair for the last step. impulse is the net
 // vector magnitude, point/parts identify the strongest individual contact.
 RCVec rc_step_normal(const RCSim *sim, int index);

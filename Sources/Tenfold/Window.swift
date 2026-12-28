@@ -63,7 +63,13 @@ final class Overlay: NSView {
       }
     } else {
       switch k {
+      case 11:
+        g.bodyOff.toggle()
+        g.revision += 1
+      case 3: if g.review { g.debrisReplay() }
+      case 2: if g.review { g.damageReplay() }
       case 8:
+        g.damageCorner = nil
         g.impact = nil
         g.showcase = false
         g.speed = 1
@@ -78,6 +84,7 @@ final class Overlay: NSView {
         if g.review {
           g.showcase = false
           g.impact = nil
+          g.damageCorner = nil
           g.focus = (g.focus + 1) % g.frame.field.count
         }
       case 49: if g.review { g.paused.toggle() }
@@ -137,7 +144,7 @@ final class Overlay: NSView {
   }
 }
 final class App: NSObject, NSApplicationDelegate, MTKViewDelegate, NSWindowDelegate {
-  let game = Session(), renderer = Renderer()
+  let game = Session(persistent: true), renderer = Renderer()
   lazy var overlay = Overlay(game)
   var window: NSWindow!
   var previous = CACurrentMediaTime()

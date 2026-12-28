@@ -113,7 +113,26 @@ private final class Tree {
   }
 }
 
-private struct CarTrees {
+private final class CarTrees {
+  private var variants = [Int: Tree]()
+  func posed(_ frame: CarFrame) -> [Tree] {
+    var result = trees
+    if frame.s.torn != 0 {
+      let key = 64 + Int(frame.s.torn)
+      if variants[key] == nil {
+        variants[key] = Tree(.body(spec, false, false, torn: frame.s.torn))
+      }
+      result[0] = variants[key]!
+    }
+    for (j, w) in frame.wheels.enumerated() where w.damage.failed != 0 {
+      let key = j * 16 + Int(w.damage.failed)
+      if variants[key] == nil {
+        variants[key] = Tree(.suspension(spec, j, false, w.damage.failed))
+      }
+      result[2 + 2 * j] = variants[key]!
+    }
+    return result
+  }
   let spec: RCCar
   let trees: [Tree]
   init(_ c: RCCar) {
@@ -131,16 +150,22 @@ private struct CarTrees {
 }
 
 private struct PlacedCar {
+  let trees: [Tree]
   let matrices: [M]
   let parts: [Bounds]
   let box: Bounds
   init(_ model: CarTrees, _ frame: CarFrame) {
+    trees = model.posed(frame)
     let m = CarGeometry.matrices(model.spec, frame)
     var whole = Bounds()
     var parts = [Bounds]()
     parts.reserveCapacity(9)
     for k in m.indices {
-      let box = model.trees[k].nodes[0].bounds.placed(m[k])
+      if k % 2 == 1 && !frame.hasWheel(k / 2) {
+        parts.append(Bounds())
+        continue
+      }
+      let box = trees[k].nodes[0].bounds.placed(m[k])
       precondition(
         simd_reduce_max(simd_abs(box.hi)).isFinite && simd_reduce_max(simd_abs(box.lo)).isFinite)
       parts.append(box)
@@ -154,6 +179,7 @@ private struct PlacedCar {
 }
 
 private struct Tally {
+  var loosePairs = 0, looseCuts = 0
   var slots = 0, visible = 0, candidates = 0, partPairs = 0, triangles = 0
   var pairTicks = 0, meshTicks = 0, triangleCuts = 0
 }
@@ -226,18 +252,44 @@ private func inspect(_ g: Session, _ faults: inout [MeshFault]) -> Tally {
     n == 10 && g.tape.last?.event.phase == 2 && g.tape.last!.field.allSatisfy { $0.s.done != 0 })
   let models = (0..<n).map { CarTrees(rc_car(g.sim, Int32($0))) }
   var total = Tally()
+  var looseTrees = [Int32: Tree]()
   var poses = [PlacedCar]()
   poses.reserveCapacity(n)
   for (tick, frame) in g.tape.enumerated() {
     precondition(frame.field.count == n)
     poses.removeAll(keepingCapacity: true)
     for k in 0..<n { poses.append(PlacedCar(models[k], frame.field[k])) }
+    // Verify the actual released meshes against all other rendered cars.
+    // A fragment may start inside its own donor shell.
+    for p in frame.loose {
+      if looseTrees[p.id] == nil { looseTrees[p.id] = Tree(p.mesh(models[Int(p.owner)].spec)) }
+      let tree = looseTrees[p.id]!
+      let box = tree.nodes[0].bounds.placed(p.model)
+      precondition(
+        simd_reduce_max(simd_abs(box.hi)).isFinite && simd_reduce_max(simd_abs(box.lo)).isFinite)
+      for i in 0..<n where i != Int(p.owner) && frame.field[i].s.onTrack {
+        total.loosePairs += 1
+        let q = poses[i]
+        if !q.box.meets(box) { continue }
+        for j in q.parts.indices where q.parts[j].meets(box) {
+          var probe = Probe(a: tree, b: q.trees[j], ma: p.model, mb: q.matrices[j])
+          probe.visit(0, 0, box, q.parts[j])
+          if probe.cuts > 0 {
+            if total.looseCuts < 8 {
+              print(
+                "  Tick \(tick) loose \(p.label) #\(p.id) × driver \(i) \(auditLabels[j])  \(probe.cuts) cuts"
+              )
+            }
+            total.looseCuts += 1
+          }
+        }
+      }
+    }
     for i in 0..<n {
       for j in (i + 1)..<n {
         total.slots += 1
-        // Metal omits finished cars. Do not treat a frozen finish-line
-        // transform as a rendered obstacle for later finishers.
-        if frame.field[i].s.done != 0 || frame.field[j].s.done != 0 { continue }
+        // Metal omits finished cars and cars off the track for repairs.
+        if !frame.field[i].s.onTrack || !frame.field[j].s.onTrack { continue }
         total.visible += 1
         let p = poses[i]
         let q = poses[j]
@@ -248,7 +300,7 @@ private func inspect(_ g: Session, _ faults: inout [MeshFault]) -> Tally {
           for b in q.parts.indices where p.parts[a].meets(q.parts[b]) {
             total.partPairs += 1
             var probe = Probe(
-              a: models[i].trees[a], b: models[j].trees[b], ma: p.matrices[a], mb: q.matrices[b])
+              a: p.trees[a], b: q.trees[b], ma: p.matrices[a], mb: q.matrices[b])
             probe.visit(0, 0, p.parts[a], q.parts[b])
             total.triangles += probe.tests
             if probe.cuts == 0 { continue }
@@ -269,17 +321,22 @@ private func inspect(_ g: Session, _ faults: inout [MeshFault]) -> Tally {
   return total
 }
 
-func auditRaceMeshes(output: URL? = nil) -> Bool {
+func auditRaceMeshes(output: URL? = nil, model: Int = 0) -> Bool {
   checkGeometry()
   let game = Session()
+  precondition(game.cars.indices.contains(model))
+  game.car = model
   var faults = [MeshFault]()
+  var looseCuts = 0
   print("Metal race meshes, 600 Hz, all 45 pair slots including grid and countdown")
-  print("Strict triangle crossings. Hidden slots contain one or two finished cars.")
+  print("Strict triangle crossings. Hidden slots include finishers and off-track repairs.")
   for region in 0..<3 {
     game.region = region
     game.enter(true)
     let previous = faults.count
     let t = inspect(game, &faults)
+    looseCuts += t.looseCuts
+    print("  \(t.loosePairs) loose part / other car checks, \(t.looseCuts) crossing mesh-steps")
     print(
       "\(name(game.info.name))   \(game.tape.count) poses per car, \(game.tape.count-1801) racing steps"
     )
@@ -302,7 +359,7 @@ func auditRaceMeshes(output: URL? = nil) -> Bool {
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     try! encoder.encode(faults).write(to: output, options: .atomic)
   }
-  return faults.isEmpty
+  return faults.isEmpty && looseCuts == 0
 }
 
 // Recompute the highlighted triangle witnesses directly on a replay pose.
@@ -317,7 +374,7 @@ final class InspectionProbe {
     let q = PlacedCar(b, frame.field[shot.b])
     let i = shot.partA
     let j = shot.partB
-    var probe = Probe(a: a.trees[i], b: b.trees[j], ma: p.matrices[i], mb: q.matrices[j])
+    var probe = Probe(a: p.trees[i], b: q.trees[j], ma: p.matrices[i], mb: q.matrices[j])
     probe.points = []
     probe.visit(0, 0, p.parts[i], q.parts[j])
     return probe.points!

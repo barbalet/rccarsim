@@ -16,18 +16,14 @@ enum {
     BOSS = 17,
     NUT = 21,
     RIM = 25,
-    PARTS = 29
+    GRILLE = 29,
+    LAMPS = 32,
+    SHOCK = 36,
+    TOWER = 40,
+    SPINDLE = 42,
+    GEAR = 46,
+    PARTS = 48
 };
-typedef struct {
-    V center, axis[3], half;
-    float bound;
-    int index;
-} Shape;
-typedef struct {
-    V n, p;
-    float depth;
-    int i, j;
-} Hit;
 static int tire(Shape a) { return a.index < 4; }
 static V along(V v, V axis) { return mul(axis, dot(v, axis)); }
 static V radial(V v, V axis) { return sub(v, along(v, axis)); }
@@ -55,8 +51,51 @@ static void shapes(const Driver *d, Shape *out) {
             Shape wheel = box(d, p, vec(radius, radius, z), i);
             wheel.axis[2] = axle;
             wheel.bound = hypotf(radius, z);
+            if (missing(d, i))
+                wheel.bound = -1;
             out[slot[k] + i] = wheel;
         }
+    }
+    // Exposed dampers reach above the shell on buggies. Follow the
+    // same shear from the arm pivot to the moving hub as the race mesh.
+    for (int i = 0; i < 4; ++i) {
+        float side = i & 1 ? 1 : -1, front = i < 2;
+        float height = c.shape >= 4 ? (c.shape == 4 ? .49f : .395f) : (front ? .71f : .81f);
+        float x = c.base * (front - c.front), y = c.height * height - c.cg;
+        int index = FRONT + i / 2;
+        if (!(i & 1)) {
+            Shape tower = box(d, vec(x, y, 0), vec(.006f, .005f, c.axle * .147f + .005f), index);
+            if (front && c.shape == 2)
+                tower.bound = -1;
+            out[TOWER + i / 2] = tower;
+        }
+        V a = vec(x, (front ? c.frontRadius : c.radius) - c.cg - .009f, side * c.axle * .38f);
+        V b = vec(x, y, c.axle * .147f * side);
+        if (front && c.shape == 2) {
+            a = vec(x, c.frontRadius - c.cg + .021f, side * .022f);
+            b = add(a, vec(-.061f, 0, 0));
+        }
+        if (d->w[i].damage.failed & RC_EYE) {
+            int metal = rc_material(c, i) & RC_EYE;
+            a = add(a, vec(metal ? .004f : .012f, metal ? .002f : .010f, 0));
+        }
+        float travel = d->w[i].travel;
+        a.y += travel * (side * a.z / c.axle - .112f) / .388f;
+        b.y += travel * (side * b.z / c.axle - .112f) / .388f;
+        V axis = unit(world(s->basis, sub(b, a)));
+        V normal = unit(cross(axis, front && c.shape == 2 ? s->basis.u : s->basis.f));
+        Shape damper = box(d, lerp(a, b, .5f), vec(.009f, .009f, .5f * len(sub(b, a)) + .002f), index);
+        damper.axis[0] = normal;
+        damper.axis[1] = cross(axis, normal);
+        damper.axis[2] = axis;
+        out[SHOCK + i] = damper;
+        // The outboard upright and broken shaft still occupy space
+        // at full droop after a wheel has left the car.
+        V hub = vec(x, (front ? c.frontRadius : c.radius) - c.cg + travel, c.axle * .5f * side);
+        Shape upright = box(d, add(hub, vec(-.004f, 0, -.010f * side)), vec(.012f, .017f, .014f), index);
+        if (!missing(d, i))
+            upright.bound = -1;
+        out[SPINDLE + i] = upright;
     }
     float mid = c.base * (.5f - c.front), low = c.ride - c.cg;
     // Each hard shell interval encloses both end profiles, including
@@ -72,6 +111,12 @@ static void shapes(const Driver *d, Shape *out) {
     }
     out[FLOOR] = box(d, vec(mid, low + .006f, 0), vec(.5f * c.base + .018f, .009f, c.axle * .29f), FLOOR);
     for (int k = 0; k < 2; k++) {
+        // The 19 mm differential case extends 1 mm below the
+        // otherwise flat floor envelope at the driven axle.
+        V bottom = vec(mid + (k ? -.5f : .5f) * c.base, low - .0035f, 0);
+        out[GEAR + k] = box(d, bottom, vec(.0062f, .00052f, .022f), FLOOR);
+        if (c.drive != 2 && c.drive != k)
+            out[GEAR + k].bound = -1;
         float over = c.shape < 4 ? .5f * c.base + .029f : .48f * c.length;
         out[NOSE + k] = box(d, vec(mid + (k ? -over : over), low + .013f, 0),
                             vec(.011f, .011f, c.axle * (c.shape < 3 ? .25f : .42f)), NOSE + k);
@@ -84,8 +129,42 @@ static void shapes(const Driver *d, Shape *out) {
         // Same lip as the rendered front bumper. The truck extends
         // well beyond the axle width at both outer corners.
         V lip = rc_front_lip(c);
-        out[NOSE] = box(d, vec(lip.x, lip.y, 0), vec(.007f, .004f, lip.z), NOSE);
+        out[NOSE] = box(d, vec(lip.x, lip.y, 0), vec(.00702f, .00402f, lip.z + .00002f), NOSE);
     }
+    // Thin trim projects beyond the profile. Keep these separate so that
+    // widening the entire bumper cannot create a false hit at its corners.
+    float trim = c.shape < 3 ? c.axle * .2688f : c.width * (c.shape == 3 ? .31f : .487f);
+    for (int k = 0; k < 2; k++) {
+        V p = rc_shell(c, k ? 7 : 0);
+        float beam = rc_shell_beam(c, p.x, p.y, .70f);
+        for (int side = 0; side < 2; side++) {
+            V lamp = vec(p.x, low + .70f * p.z, (side ? .64f : -.64f) * beam);
+            out[LAMPS + 2 * k + side] =
+                box(d, lamp, vec(.00152f, .00452f, trim * .195f + .00002f), PANEL + 6 * k);
+        }
+    }
+    V nose = rc_shell(c, 7);
+    for (int j = 0; j < 3; j++) {
+        V p = vec(nose.x + .001f, low + nose.z * (.24f + .12f * j), 0);
+        out[GRILLE + j] = box(d, p, vec(.001f, .001f, trim * .43f), PANEL + 6);
+        if (c.shape < 3)
+            out[GRILLE + j].bound = -1;
+    }
+    for (int end = 0; end < 2; end++)
+        if (s->torn & (1 << end)) {
+            int j = end ? 0 : 6;
+            out[PANEL + j].bound = -1;
+            // The jagged edge on the retained shell reaches 4 mm past
+            // the profile station. Extend only this end of the next span.
+            Shape *seam = &out[PANEL + (end ? 1 : 5)];
+            seam->center = madd(seam->center, s->basis.f, end ? -.002f : .002f);
+            seam->half.x += .002f;
+            seam->bound = len(seam->half);
+            out[LAMPS + 2 * (1 - end)].bound = out[LAMPS + 2 * (1 - end) + 1].bound = -1;
+            if (!end)
+                for (int k = 0; k < 3; k++)
+                    out[GRILLE + k].bound = -1;
+        }
     if (c.shape < 4 || c.shape >= 6) {
         out[WING] = box(d, vec(mid - c.length * .445f, c.height - c.cg - .012f, 0),
                         vec(.036f, .021f, fminf(.091f, c.width * .44f) + .0017f), WING);
@@ -94,7 +173,7 @@ static void shapes(const Driver *d, Shape *out) {
         out[WING].bound = -1;
     }
 }
-static float support(Shape a, V n) {
+float support(Shape a, V n) {
     if (tire(a)) {
         float s = dot(a.axis[2], n);
         return a.half.z * fabsf(s) + a.half.x * sqrtf(fmaxf(0, 1 - s * s));
@@ -118,7 +197,7 @@ static V closest(Shape a, V other) {
 // Nearest point on the *support feature* in direction n. Clamping
 // against the entire solid can put a strike at the centre of a face
 // when the only part actually in contact is its rotating outer edge.
-static V witness(Shape a, V n, V reference) {
+V witness(Shape a, V n, V reference) {
     V delta = sub(reference, a.center), result = a.center;
     const float tol = .0001f;
     if (tire(a)) {
@@ -168,7 +247,7 @@ static int wheelCorners(Shape wheel, Shape box, Shape a, Shape b, V d, Hit *h) {
     }
     return 1;
 }
-static int overlap(Shape a, Shape b, Hit *hit) {
+int overlap(Shape a, Shape b, Hit *hit) {
     if (a.bound < 0 || b.bound < 0)
         return 0;
     V d = sub(b.center, a.center);
@@ -216,6 +295,22 @@ static int overlap(Shape a, Shape b, Hit *hit) {
     *hit = h;
     return 1;
 }
+// Query the exact same tire stacks, moving links and shell sections as
+// car-to-car contacts. Normal points from the free piece to the car.
+int hitCar(const Driver *d, Shape a, Hit *hit) {
+    V v = sub(d->state.position, a.center);
+    if (dot(v, v) > sq(.41f + a.bound))
+        return 0;
+    Shape parts[PARTS];
+    shapes(d, parts);
+    hit->depth = 0;
+    for (int k = 0; k < PARTS; k++) {
+        Hit q;
+        if (overlap(a, parts[k], &q) && q.depth > hit->depth)
+            *hit = q;
+    }
+    return hit->depth > 0;
+}
 static int contacts(const Driver *a, const Driver *b, Shape *first, Shape *second, Hit *hits) {
     V delta = sub(b->state.position, a->state.position);
     if (dot(delta, delta) > .81f)
@@ -231,6 +326,8 @@ static int contacts(const Driver *a, const Driver *b, Shape *first, Shape *secon
     return count;
 }
 float rc_overlap(const RCSim *g, int i, int j) {
+    if (!active(&g->drivers[i]) || !active(&g->drivers[j]))
+        return 0;
     Shape a[PARTS], b[PARTS];
     Hit hits[PARTS * PARTS];
     int count = contacts(&g->drivers[i], &g->drivers[j], a, b, hits);
@@ -284,6 +381,11 @@ static void prepare(RCSim *g, int i, int j, Hit h, Constraint *c) {
     c->kind = (h.i < 4) + (h.j < 4);
     c->closing = fmaxf(0, -relative(a, b, c->row));
     float bounce = c->kind == 2 ? .44f : c->kind ? .30f : .19f;
+    // Estimate the local stopping impulse from the effective point mass.
+    // Dissipation only changes the common restitution target. The solver
+    // still applies exactly opposite impulses to the two assemblies.
+    float estimate = c->closing / c->row[0].inverse;
+    bounce *= fminf(impactReturn(a, h.i, estimate), impactReturn(b, h.j, estimate));
     c->target = c->closing < .25f ? 0 : bounce * c->closing;
     c->mu = c->kind == 2 ? 1.04f : c->kind ? .68f : .32f;
 }
@@ -309,7 +411,7 @@ static void supports(RCSim *g, int id, Suspension *s) {
     for (int i = 0; i < 4; i++) {
         Support *r = &s->supports[i];
         r->stop = slider(d, i);
-        if (d->onCourse) {
+        if (d->onCourse && !missing(d, i)) {
             float radius = i < 2 ? d->car.frontRadius : d->car.radius;
             V hub = d->w[i].hub;
             Patch t = project(g, hub, d->s + dot(d->state.basis.f, d->offset[i]));
@@ -332,6 +434,16 @@ static void record(RCSim *g, Constraint *set, int count) {
             // Include every solved feature and substep, even for continuing
             // contacts where the race log suppresses a new incident.
             if (magnitude > 0) {
+                V impulse = {0};
+                for (int r = 0; r < 3; r++)
+                    impulse = madd(impulse, c->row[r].b.n, c->row[r].lambda);
+                // Reserve a small share of dissipated closing work for
+                // fracture. Only charge the converged contact once.
+                float work = .036f * c->row[0].lambda * (c->closing - c->target);
+                g->drivers[i].fractureWork += work;
+                g->drivers[j].fractureWork += work;
+                transmit(&g->drivers[i], c->hit.i, c->hit.p, mul(impulse, -1));
+                transmit(&g->drivers[j], c->hit.j, c->hit.p, impulse);
                 int n = 0;
                 while (n < g->impulseCount && (g->impulses[n].first != i || g->impulses[n].second != j))
                     n++;
@@ -385,12 +497,12 @@ static void record(RCSim *g, Constraint *set, int count) {
 static int gather(RCSim *g, Constraint **rows, int *size, int *capacity, Suspension *sus, int pass) {
     Shape first[PARTS], second[PARTS];
     Hit hits[PARTS * PARTS];
-    V offset[RC_DRIVERS] = {0};
+    V offset[RC_DRIVERS] = {0}, spin[RC_DRIVERS] = {0};
     int any = 0;
     for (int i = 0; i < g->event.count; i++)
         for (int j = i + 1; j < g->event.count; j++) {
             Driver *a = &g->drivers[i], *b = &g->drivers[j];
-            if (a->state.done || b->state.done)
+            if (!active(a) || !active(b))
                 continue;
             int count = contacts(a, b, first, second, hits);
             if (!count)
@@ -433,6 +545,10 @@ static int gather(RCSim *g, Constraint **rows, int *size, int *capacity, Suspens
                 }
                 prepare(g, i, j, h, *rows + slot);
             }
+            // Move the bodies only after all point impulses have been
+            // solved, so the lever arms still refer to their contact poses.
+            if (rows)
+                continue;
             float f = a->car.mass / (a->car.mass + b->car.mass);
             V v = mul(deepest.n, deepest.depth + .000006f);
             if (pass >= 6) {
@@ -449,12 +565,21 @@ static int gather(RCSim *g, Constraint **rows, int *size, int *capacity, Suspens
                 }
                 v = mul(n, shift + .000006f);
             }
+            // Separating the two COMs by v changes orbital angular
+            // momentum by reduced_mass * (v x relative_velocity).
+            // Return that difference to the pair's angular coordinates.
+            V relative = sub(b->state.velocity, a->state.velocity);
+            V change = mul(cross(v, relative), f * b->car.mass);
+            spin[i] = madd(spin[i], change, -f);
+            spin[j] = madd(spin[j], change, f - 1);
             offset[i] = madd(offset[i], v, f - 1);
             offset[j] = madd(offset[j], v, f);
         }
-    if (any)
+    if (any && !rows)
         for (int i = 0; i < g->event.count; i++) {
             Driver *d = &g->drivers[i];
+            if (dot(spin[i], spin[i]) > 0)
+                d->state.omega = add(d->state.omega, angularImpulse(d, spin[i]));
             d->state.position = add(d->state.position, offset[i]);
             for (int j = 0; j < 4; j++)
                 d->w[j].hub = add(d->w[j].hub, offset[i]);
@@ -490,6 +615,7 @@ void resolveGrid(RCSim *g) {
                 RCWheel *w = &d->w[k];
                 w->rpm = d->omega[k] * 9.549297f;
                 w->normal += sus[i].supports[k].normal / STEP;
+                d->strikes[k].stop += sus[i].supports[k].stop.lambda;
             }
         }
 }
@@ -497,7 +623,7 @@ void resolveGrid(RCSim *g) {
 static int intersecting(RCSim *g) {
     for (int i = 0; i < g->event.count; i++)
         for (int j = i + 1; j < g->event.count; j++)
-            if (!g->drivers[i].state.done && !g->drivers[j].state.done && rc_overlap(g, i, j) > 0)
+            if (rc_overlap(g, i, j) > 0)
                 return 1;
     return 0;
 }
@@ -505,7 +631,7 @@ static void moveGrid(RCSim *g, const Driver *start, float dt) {
     for (int i = 0; i < g->event.count; i++) {
         if (start)
             g->drivers[i] = start[i];
-        if (!g->drivers[i].state.done)
+        if (active(&g->drivers[i]))
             drift(&g->drivers[i], dt);
     }
 }
@@ -516,7 +642,7 @@ void advanceGrid(RCSim *g) {
     float motion[RC_DRIVERS] = {0}, speed = 0;
     for (int i = 0; i < g->event.count; i++) {
         Driver *a = &g->drivers[i];
-        if (a->state.done)
+        if (!active(a))
             continue;
         for (int k = 0; k < 4; k++)
             motion[i] = fmaxf(motion[i], fabsf(a->q[k]));
@@ -524,12 +650,14 @@ void advanceGrid(RCSim *g) {
         for (int j = 0; j < i; j++) {
             Driver *b = &g->drivers[j];
             V r = sub(a->state.position, b->state.position);
-            if (!b->state.done && dot(r, r) < .64f)
+            if (active(b) && dot(r, r) < .64f)
                 speed =
                     fmaxf(speed, len(sub(a->state.velocity, b->state.velocity)) + motion[i] + motion[j]);
         }
     }
     int slices = (int)clamp(ceilf(speed * STEP / .008f), 1, 10);
+    if (g->looseCount)
+        slices = (int)fmaxf(slices, looseSlices(g));
     Driver start[RC_DRIVERS];
     for (int slice = 0; slice < slices; slice++) {
         float remaining = STEP / slices;
@@ -553,5 +681,7 @@ void advanceGrid(RCSim *g) {
             resolveGrid(g);
             remaining -= hi;
         }
+        if (g->looseCount)
+            stepLoose(g, STEP / slices);
     }
 }

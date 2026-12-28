@@ -1,7 +1,14 @@
 #include "Internal.h"
 #include <stdlib.h>
 
-RCSim *rc_create(void) { return calloc(1, sizeof(RCSim)); }
+RCSim *rc_create(void) {
+    RCSim *g = calloc(1, sizeof(RCSim));
+    if (g) {
+        g->owner = -1;
+        g->credits = 180;
+    }
+    return g;
+}
 void rc_free(RCSim *g) { free(g); }
 RCState rc_state(const RCSim *g, int i) { return g->drivers[i].state; }
 RCWheel rc_wheel(const RCSim *g, int i, int j) { return g->drivers[i].w[j]; }
@@ -36,6 +43,9 @@ void rc_place(RCSim *g, int i, float distance, float offset, float lift, float s
     s->steer = 0;
     memset(d->q, 0, sizeof(d->q));
     d->onCourse = 0;
+    memset(d->strikes, 0, sizeof(d->strikes));
+    memset(d->skin, 0, sizeof(d->skin));
+    d->fractureWork = 0;
     d->stuck = 0;
     d->s = s->distance = a.s;
     s->gap = c.cg + lift;
@@ -44,30 +54,118 @@ void rc_place(RCSim *g, int i, float distance, float offset, float lift, float s
         float r = j < 2 ? c.frontRadius : c.radius;
         d->omega[j] = speed / r;
         V base = vec(c.base * ((j < 2 ? 1 : 0) - c.front), r - c.cg, (j % 2 ? 1 : -1) * c.axle * .5f);
-        d->w[j] = (RCWheel){.hub = add(s->position, world(s->basis, base)), .rpm = d->omega[j] * 9.549297f};
+        // A marshal may right a car but cannot repair broken parts.
+        RCDamage damage = d->w[j].damage;
+        d->w[j] = (RCWheel){.damage = damage,
+                            .angle = damage.toe,
+                            .camber = damage.lean,
+                            .hub = add(s->position, world(s->basis, base)),
+                            .rpm = d->omega[j] * 9.549297f};
     }
     rebuild(d);
 }
-void rc_recover(RCSim *g, int i) {
+static int rejoin(RCSim *g, int i) {
     Driver *d = &g->drivers[i];
-    d->state.recoveries++;
-    logEvent(g, 2, i, -1, d->state.speed);
     // Find a clear marshal position. Never grant collision immunity or
     // add distance when a car rejoins traffic.
+    // A stopped car cannot support itself on the wall. Roll progress back
+    // to the approach so it has room to accelerate before banking.
+    float runup = 0;
+    if (fabsf(rc_road(g, d->s).bank) > .20f) {
+        while (runup < g->track.length && fabsf(rc_road(g, d->s - runup).bank) > .02f)
+            runup += .25f;
+        runup += 5;
+    }
     for (int attempt = 0; attempt < 30; attempt++) {
-        float back = .7f * (attempt / 3), offset = ((attempt + 1) % 3 - 1) * .59f;
+        float back = runup + .7f * (attempt / 3), offset = ((attempt + 1) % 3 - 1) * .59f;
         RCRoad road = rc_road(g, d->s - back);
         V p = madd(road.center, road.right, offset);
         int clear = 1;
         for (int k = 0; k < g->event.count; k++) {
-            if (k != i && !g->drivers[k].state.done && len(sub(p, g->drivers[k].state.position)) < .63f)
+            Driver *other = g->drivers + k;
+            if (k == i || !active(other))
+                continue;
+            V delta = sub(p, other->state.position), v = other->state.velocity;
+            // A clear point now can be in the path of a very fast car.
+            // Test closest approach over the first quarter second as well.
+            float t = clamp(dot(delta, v) / fmaxf(.001f, dot(v, v)), 0, .25f);
+            if (len(delta) < .63f || len(madd(delta, v, -t)) < .47f)
+                clear = 0;
+        }
+        // Never put a car down on a released part. Include the full
+        // car diagonal and the part's own maximum projected span.
+        for (int k = 0; clear && k < g->looseCount; k++) {
+            RCLoose q = g->loose[k].body;
+            if (len(sub(p, q.position)) < .60f * d->car.length + len(q.half))
                 clear = 0;
         }
         if (clear) {
             d->progress -= back;
             rc_place(g, i, d->s - back, offset, .02f, 0);
+            return 1;
+        }
+    }
+    return 0;
+}
+void rc_recover(RCSim *g, int i) {
+    Driver *d = &g->drivers[i];
+    if (!active(d))
+        return;
+    float speed = d->state.speed;
+    if (rejoin(g, i)) {
+        d->state.recoveries++;
+        logEvent(g, 2, i, -1, speed);
+    }
+}
+
+// A damaged car runs briefly on its remaining links. A marshal then
+// takes it off the course. Time continues while the corner is replaced.
+static void service(RCSim *g, int i) {
+    Driver *d = &g->drivers[i];
+    RCState *s = &d->state;
+    if (s->service > 0) {
+        s->time = g->event.clock - d->lastGate;
+        if (i == 0 && g->owner >= 0 && rc_needed(g, g->owner))
+            return;
+        s->service -= STEP;
+        if (s->service > 0)
+            return;
+        if (!rejoin(g, i)) {
+            s->service = STEP;
             return;
         }
+        if (i == 0 && g->owner >= 0)
+            d->car = rc_owned(g, g->owner, d->car);
+        s->repairs++;
+        d->car.mass = d->initialMass;
+        d->debit = vec(0, 0, 0);
+        s->lost = s->torn = 0;
+        s->service = d->damagedTime = 0;
+        for (int k = 0; k < 4; k++) {
+            RCWheel *w = &d->w[k];
+            if (!w->damage.failed)
+                continue;
+            w->damage = (RCDamage){0};
+            w->angle = w->camber = d->flex[k] = d->skew[k] = 0;
+        }
+        rebuild(d);
+        return;
+    }
+    int corners = s->torn != 0;
+    for (int k = 0; k < 4; k++)
+        corners += d->w[k].damage.failed != 0;
+    if (!corners)
+        return;
+    d->damagedTime += STEP;
+    if (d->damagedTime >= 1.8f) {
+        s->service = 6 + 1.5f * corners;
+        if (i == 0 && g->owner >= 0)
+            useSpares(g);
+        s->velocity = s->omega = vec(0, 0, 0);
+        s->speed = s->impact = 0;
+        s->contacts = 0;
+        for (int k = 0; k < 4; k++)
+            d->w[k].normal = 0;
     }
 }
 static void grid(RCSim *g) {
@@ -76,6 +174,7 @@ static void grid(RCSim *g) {
     e->phase = e->count == 1 ? 1 : 0;
     e->countdown = e->count == 1 ? 0 : 3;
     g->impulseCount = g->incidentCount = 0;
+    g->looseSerial = g->looseCount = g->looseHitCount = 0;
     e->wheelHits = e->collisions = e->barriers = 0;
     memset(g->lastTouch, 0, sizeof(g->lastTouch));
     e->winner = -1;
@@ -85,7 +184,10 @@ static void grid(RCSim *g) {
         Driver *d = &g->drivers[i];
         int points = d->points;
         RCCar car = d->car;
+        if (d->initialMass > 0)
+            car.mass = d->initialMass;
         *d = (Driver){.car = car,
+                      .initialMass = car.mass,
                       .points = points,
                       .state = {.charge = 1, .volts = 8.4f, .temperature = 22, .rank = i + 1}};
         float start = 3 - (i / 2) * .81f - (i % 2) * .33f;
@@ -94,6 +196,7 @@ static void grid(RCSim *g) {
     }
 }
 void rc_start(RCSim *g, RCCar car, int region, int mode) {
+    g->owner = -1;
     make_track(g, region);
     RCEvent e = {.mode = mode, .count = RC_DRIVERS, .legs = 1, .target = 3, .leg = 1};
     if (mode == 0) {
@@ -136,6 +239,11 @@ void rc_start(RCSim *g, RCCar car, int region, int mode) {
 }
 void rc_next(RCSim *g) {
     if (g->event.phase == 2 && g->event.leg < g->event.legs) {
+        if (g->owner >= 0) {
+            if (rc_needed(g, g->owner))
+                return;
+            g->drivers[0].car = rc_owned(g, g->owner, g->drivers[0].car);
+        }
         g->event.leg++;
         grid(g);
     }
@@ -164,7 +272,7 @@ RCInput rc_pilot(const RCSim *g, int i) {
             speed = fminf(speed, sqrtf(31 + ds * 7));
     }
     for (int j = 0; j < g->event.count; j++)
-        if (j != i && !g->drivers[j].state.done) {
+        if (j != i && active(&g->drivers[j])) {
             V delta = sub(g->drivers[j].state.position, s.position);
             float forward = dot(a.forward, delta), side = dot(a.right, delta);
             if (forward > 0 && forward < 1.45f && fabsf(side) < .4f) {
@@ -207,7 +315,7 @@ static void order(RCSim *g) {
     }
 }
 void rc_tick(RCSim *g, RCInput input) {
-    g->impulseCount = 0;
+    g->looseHitCount = g->impulseCount = 0;
     RCEvent *e = &g->event;
     if (e->phase == 2)
         return;
@@ -222,6 +330,9 @@ void rc_tick(RCSim *g, RCInput input) {
     e->clock = (++g->tick) * STEP;
     float length = g->track.length;
     int finished = 0;
+    for (int i = 0; i < e->count; i++)
+        if (!g->drivers[i].state.done)
+            service(g, i);
     RCInput inputs[RC_DRIVERS] = {input};
     for (int i = e->mode == 3 ? 0 : 1; i < e->count; i++)
         inputs[i] = rc_pilot(g, i);
@@ -229,12 +340,13 @@ void rc_tick(RCSim *g, RCInput input) {
     for (int i = 0; i < e->count; i++) {
         Driver *d = &g->drivers[i];
         previous[i] = d->s;
-        if (d->state.done)
+        if (!active(d))
             continue;
         d->state.impact = fmaxf(0, d->state.impact - STEP);
         physics(g, d, inputs[i]);
     }
     advanceGrid(g);
+    int priorCount = g->looseCount;
     for (int i = 0; i < e->count; i++) {
         Driver *d = &g->drivers[i];
         RCState *s = &d->state;
@@ -242,6 +354,11 @@ void rc_tick(RCSim *g, RCInput input) {
             finished++;
             continue;
         }
+        if (s->service > 0)
+            continue;
+        releaseParts(g, i);
+        if (i == 0 && g->owner >= 0)
+            noteFailures(g);
         float old = previous[i];
         if (d->touchingRail && g->cooldown[i][i] <= e->clock) {
             g->cooldown[i][i] = e->clock + .55f;
@@ -257,6 +374,10 @@ void rc_tick(RCSim *g, RCInput input) {
         s->time = e->clock - d->lastGate;
         if (d->progress >= (s->lap + 1) * length) {
             s->lap++;
+            if (i == 0 && g->owner >= 0 && g->credits < 999975) {
+                g->credits += 25;
+                g->revision++;
+            }
             s->last = s->time;
             s->time = 0;
             d->lastGate = e->clock;
@@ -278,13 +399,15 @@ void rc_tick(RCSim *g, RCInput input) {
         int autoDrive = i > 0 || e->mode == 3;
         int overturned = dot(s->basis.u, rc_road(g, d->s).normal) < .22f;
         if ((autoDrive && (delta < .36f * STEP || overturned)) ||
-            (!autoDrive && overturned && inputs[i].power > .1f))
+            (!autoDrive && inputs[i].power > .1f && (overturned || (d->touchingRail && s->speed < .2f))))
             d->stuck += STEP;
         else
             d->stuck = 0;
         if (d->stuck > 1.05f || fabsf(s->gap) > 2.6f || fabsf(s->offset) > g->track.width * .88f)
             rc_recover(g, i);
     }
+    if (g->looseCount > priorCount)
+        looseContacts(g);
     order(g);
     if (finished == e->count) {
         e->phase = 2;

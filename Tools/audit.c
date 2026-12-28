@@ -14,9 +14,9 @@ int main(void) {
             if (rc_event(g).phase == 2)
                 break;
             for (int i = 0; i < 10; i++)
-                if (!rc_state(g, i).done)
+                if (!rc_state(g, i).done && rc_state(g, i).service == 0)
                     for (int j = i + 1; j < 10; j++)
-                        if (!rc_state(g, j).done) {
+                        if (!rc_state(g, j).done && rc_state(g, j).service == 0) {
                             float q = rc_overlap(g, i, j);
                             pairs++;
                             if (q > 0)

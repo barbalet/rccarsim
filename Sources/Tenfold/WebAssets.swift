@@ -42,11 +42,22 @@ func webAssets(_ path: String) throws {
     ])
     append("b\(n)", .body(c, false, true), p)
     append("o\(n)", .body(c, true, true), p)
-    for i in 0..<4 { append("s\(n)-\(i)", .suspension(c, i, true), p) }
+    for tear: Int32 in 1...3 { append("b\(n)-\(tear)", .body(c, false, true, torn: tear), p) }
+    for end in 0...1 { append("panel\(n)-\(end)", .body(c, false, true, piece: end), p) }
+    for i in 0..<4 {
+      // Independent pieces avoid baking all combinations of 4 upgrades and 4 failures.
+      for item in 0...4 {
+        for variant in 0..<(item == 4 ? 2 : 4) {
+          let section = Mesh.suspensionPiece(c, i, true, item, variant >= 2, variant % 2 != 0)
+          append("s\(n)-\(i)-\(item)-\(variant)", section, p)
+        }
+      }
+    }
     for f in 0..<2 {
       append("w\(n)-\(f)", .wheel(c, f == 0, true))
     }
   }
+  for bit: Int32 in [1, 2, 4, 8] { append("fragment\(bit)", .fragment(bit)) }
   for i in 0..<3 {
     rc_start(sim, rc_factory(0), Int32(i), 3)
     let info = rc_course(sim)

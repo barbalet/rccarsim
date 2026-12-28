@@ -15,6 +15,29 @@ The package targets macOS 14 or newer. The local bundle is ad hoc signed for thi
 
 Run `Tools/web.sh` with Zig 0.14.1 and Node on PATH to generate `Web/Tenfold.html`. The standalone file embeds the C engine, geometry and WebGL shaders. Open it in a desktop browser with WebAssembly, WebGL 2 and gzip DecompressionStream support. It requires no server. The browser uses the original factory meshes for the selected model. Its setup controls change the physics, while some visual changes such as tire tread are native-only. The browser interface is keyboard and mouse oriented.
 
+### Spares and repairs
+
+Open **Workbench → Parts**, select FL, FR, RL or RR, then choose **Fit to car** or **Buy spare**. Every model starts with nylon suspension. Blue parts indicate aluminum upgrades. Each corner can have a different build. The catalog uses game credits.
+
+| Replacement | Plastic | Aluminum |
+|---|---:|---:|
+| Lower arm | 8 | 24 |
+| Toe link | 5 | 16 |
+| Shock eye | 4 | 12 |
+| Arm pivot | 7 | 22 |
+| Wheel assembly | 14 | — |
+| Body shell | 24 | — |
+
+* Start with 180 credits and earn 25 per driven lap, including practice. **Watch race** and automated checks leave the garage untouched.
+* Spares fit any corner on the same model. **Use 1** fits a part you already own. Swapping an intact part puts it back in stock. Broken parts are discarded.
+* A split arm or pivot can pull out a drive shaft. Hard impacts can tear off a wheel or a shell section. Loose parts have mass and spin and can hit cars or other debris. One replacement shell covers either or both ends.
+* After 1.8 seconds a damaged car enters the pit. The pit fits matching stock automatically. For each missing part, pay for a plastic replacement or choose an available aluminum upgrade. The race continues while you decide. Service takes six seconds plus 1.5 seconds per damaged corner and another 1.5 seconds for a torn shell. Essential plastic repairs can take the balance below zero. Future laps pay down the balance.
+* The Mac app saves credits, spares, upgrades and outstanding repairs in user defaults. The offline browser app keeps a separate local save where the browser allows storage. Marshal recovery, returning to the garage and resetting the setup preserve repair obligations.
+
+### Inspect impact damage
+
+In **Watch race**, press **F** to cycle through debris events at 1/20 speed. **D** shows the next failed corner in isolation. **C** changes camera. Press **B** to see the chassis. Hiding the shell leaves its collision geometry active. Nylon splits and aluminum can bend. The nominal weight of the two builds is held equal for material comparisons.
+
 ### Watch and inspect
 
 Select a venue and **Watch race** to simulate a ten-car, three-lap grid. Recording all 600 samples per second can take a moment. On Mac, click a name to follow a car, drag the timeline to scrub, or choose **Wheel hit**. Magenta marks tire-to-tire contact, orange marks other car contacts, yellow marks the rail and blue marks a marshal recovery. The wheel count includes both wheel-to-wheel and wheel-to-body events.
@@ -30,7 +53,10 @@ The generated `Wheel-bench.mp4` repeats the 10 m/s versus 4 m/s overrun test. Ea
 
 | Mac control | Action |
 |---|---|
-| Drag, scroll, B in garage | Orbit, zoom, remove or replace body |
+| Drag, scroll in garage | Orbit, zoom |
+| B | Remove or replace body |
+| F in replay | Follow a release or secondary debris hit at 1/20 speed |
+| D in replay | Inspect the next damaged corner |
 | Left / right and 1 / 2 / 3 in garage | Change vehicle and venue |
 | Enter | Start selected session |
 | W / S or ↑ / ↓ | Power, then brake to reverse |
@@ -49,7 +75,7 @@ The Mac app reads the left stick and triggers of an extended game controller. As
 
 * Practice runs solo with lap and rolling three-lap timing. Sprint races ten cars for three laps.
 * US club mode runs for six minutes and finishes each car at its next crossing. The UK club meeting has three three-lap legs with cumulative points. Japan offers five minutes of solo best-three-consecutive practice.
-* **Workbench** has 22 settings across power, springs and chassis. Changes last for this launch. Front torque split is fixed on two-wheel-drive cars. Reset build restores the selected car.
+* **Workbench** has 22 tuning controls plus the parts store. Tuning changes last for this launch. Front torque split is fixed on two-wheel-drive cars. Reset build restores the tuning defaults.
 * The tracks and regional formats are playable interpretations. Mixed grids intentionally allow vehicles from different real classes.
 
 ## Research and engineering
@@ -64,7 +90,15 @@ swift test -c release
 swift run -c release Tenfold --mesh-audit
 ```
 
-The C tests exercise suspension reactions, momentum transfer and a 1,200-impact conservation sweep. The mesh audit checks all 45 car pairs at every 600 Hz step in the three default ten-car races, including the grid and countdown. It reports finished cars separately because the renderer removes them. Any surface crossing fails the audit.
+The C tests exercise suspension reactions, momentum transfer and a 1,200-impact conservation sweep. The mesh audit checks all 45 car pairs at every 600 Hz step in the three default ten-car races, including the grid and countdown. It counts pairs containing a finished car or a car in service separately because the renderer hides those cars. The audit also tests each loose mesh against each visible car other than its donor. Detected surface crossings fail the audit. Add `--model 6` after the output JSON path to put the Baja SC in the first slot on all three grids.
+
+### Compare material failures
+
+```sh
+swift run -c release Tenfold --damage "$HOME/Movies/Tenfold" --movies
+```
+
+The 36-second movie shows the same 10 m/s versus 4 m/s wheel strike with three builds. The last three clips show part failures from the US, UK and Japanese grids. One frame represents one 600 Hz step. Omit `--movies` for the three controlled before-and-after still pairs.
 
 ### Generate slow-motion footage
 
@@ -76,7 +110,10 @@ mkdir -p "$review"
 swift build -c release
 .build/release/Tenfold --mesh-audit "$review/Crossings.json"
 .build/release/Tenfold --inspect "$review"
+.build/release/Tenfold --breakaway "$review" --movies
 ```
+
+`--breakaway` scans all 36 ten-car grids and a controlled offset strike, then reruns the selected events at one physics step per frame. `Breakaway.mp4` pairs an overview with a camera following the loose part. `Breakaway.md` lists chapters, grid cars and ticks. `Impacts.csv` separates the load that broke each part from the impulse delivered to another car. The same release load may break several pieces. Do not sum those rows.
 
 Run `--inspect` even if the audit finds crossings. It reads the JSON and replays the same races. `Worst-collisions.mp4` shows the strongest impulses with the struck parts isolated beside the full cars. Each 30 fps video frame represents one physics step. The Markdown chapter list gives the replay tick, parts and impulse for each clip. `Pair-impulses.csv` includes continuing contacts. When crossings occur, `Mesh-failures.mp4` marks pierced triangles.
 

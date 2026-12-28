@@ -4,20 +4,25 @@
 // independent suspension speeds and four wheel spins. A hub is constrained
 // transversely by its arms, but is free to move along body-up until a stop.
 // q[BODY] is redundant: sum(m_i q_i) = 0. Offsets are world vectors from COM.
-V center(const Driver *d) { return madd(d->state.position, d->state.basis.u, d->cy); }
+V center(const Driver *d) {
+    V p = madd(d->state.position, d->state.basis.u, d->cy);
+    return add(p, world(d->state.basis, referenceOffset(d)));
+}
 
 void rebuild(Driver *d) {
     RCCar c = d->car;
     RCBasis b = d->state.basis;
     float sprung = c.mass;
-    V first = {0};
+    V first = d->debit;
     d->cy = 0;
     for (int i = 0; i < 4; i++) {
         RCWheel *w = &d->w[i];
         float r = i < 2 ? c.frontRadius : c.radius, width = i < 2 ? c.frontTread : c.tread;
-        float m = d->mass[i] = .029f + 32 * r * width;
+        float m = d->mass[i] = missing(d, i) ? .008f : .029f + 32 * r * width;
         sprung -= m;
         d->spinI[i] = wheelInertia(c, i);
+        if (missing(d, i))
+            d->spinI[i] = fmaxf(1e-7f, d->spinI[i] - .72f * sq(r) * (.021f + 32 * r * width));
         d->axle[i] = world(
             b, vec(-sinf(w->angle) * cosf(w->camber), -sinf(w->camber), cosf(w->angle) * cosf(w->camber)));
         V x = vec(c.base * ((i < 2 ? 1 : 0) - c.front), r - c.cg, (i & 1 ? .5f : -.5f) * c.axle);
@@ -35,7 +40,7 @@ void rebuild(Driver *d) {
     d->diagonal = mul(vec(w + h, l + w, l + h), sprung / 12);
     d->xy = d->yz = 0;
     for (int i = 0; i <= BODY; i++) {
-        V x = d->offset[i];
+        V x = sub(d->offset[i], referenceOffset(d));
         x.y -= d->cy;
         float m = d->mass[i];
         d->diagonal = madd(d->diagonal, vec(sq(x.y), sq(x.x) + sq(x.z), sq(x.y)), m);
@@ -161,7 +166,7 @@ void drift(Driver *d, float dt) {
     }
     d->q[BODY] = -sum / d->mass[BODY];
     s->basis = next;
-    s->position = madd(C, next.u, -cy);
+    s->position = sub(madd(C, next.u, -cy), world(next, referenceOffset(d)));
     rebuild(d);
     setMomentum(d, L);
     s->speed = len(s->velocity);
