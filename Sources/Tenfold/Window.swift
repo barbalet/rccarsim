@@ -49,6 +49,7 @@ final class Overlay: NSView {
       }
     } else if g.garage {
       switch k {
+      case 37: g.startHundred()
       case 36: g.enter(true)
       case 11:
         g.bodyOff.toggle()
@@ -59,6 +60,22 @@ final class Overlay: NSView {
       case 18, 19, 20:
         g.region = Int(k - 18)
         g.prepare()
+      default: break
+      }
+    } else if g.liveHundred {
+      switch k {
+      case 35, 49: g.paused.toggle()
+      case 15: g.startHundred()
+      case 48: g.changeDriver(e.modifierFlags.contains(.shift) ? -1 : 1)
+      case 123: g.changeDriver(-1)
+      case 124: g.changeDriver(1)
+      case 18: g.followLeader()
+      case 4: g.hud.toggle()
+      case 8: g.camera = (g.camera + 1) % cameraNames.count
+      case 1: g.speed = g.speed == 1 ? 0.25 : g.speed == 0.25 ? 0.05 : 1
+      case 47:
+        g.paused = true
+        g.advanceHundred(0, single: true)
       default: break
       }
     } else {
@@ -187,6 +204,9 @@ final class App: NSObject, NSApplicationDelegate, MTKViewDelegate, NSWindowDeleg
       withTitle: "Quit Tenfold", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     main.submenu = file
     NSApp.mainMenu = menu
+    if CommandLine.arguments.contains("--live-hundred") {
+      game.startHundred()
+    }
     if CommandLine.arguments.contains("--impacts") {
       window.title = "Tenfold  •  Rigid shells and wheels  /  Impact review"
       game.startShowcase()
@@ -200,7 +220,7 @@ final class App: NSObject, NSApplicationDelegate, MTKViewDelegate, NSWindowDeleg
   }
   func windowDidResignKey(_ notification: Notification) {
     overlay.keys.removeAll()
-    if !game.garage && !game.review { game.paused = true }
+    if !game.garage && !game.review && !game.liveHundred { game.paused = true }
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
   func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { overlay.needsDisplay = true }

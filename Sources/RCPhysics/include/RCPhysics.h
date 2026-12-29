@@ -6,6 +6,7 @@ extern "C" {
 #endif
 #define RC_HZ 600
 #define RC_DRIVERS 10
+#define RC_MAX_DRIVERS 100
 #define RC_TRACKS 3
 #define RC_CARS 12
 #define RC_TUNES 26
@@ -128,6 +129,8 @@ RCVec rc_shell(RCCar c, int station);
 float rc_bead_ratio(RCCar c);
 RCVec rc_front_lip(RCCar c); // center x, center y and half width
 float rc_shell_beam(RCCar c, float x, float width, float elevation);
+// Depth against an active driver other than the part's donor.
+float rc_loose_overlap(const RCSim *sim, int looseIndex, int driver);
 float rc_overlap(const RCSim *sim, int first, int second);
 const char *rc_drive(int drive);
 const char *rc_motor(int motor);
@@ -139,6 +142,8 @@ RCSetting rc_setting(int item);
 float rc_get(RCCar car, int item);
 void rc_set(RCCar *car, int item, float value);
 void rc_start(RCSim *sim, RCCar car, int course, int mode);
+// Three-lap automated endurance test on Sierra Downs, with all factory models.
+void rc_start_hundred(RCSim *sim);
 void rc_next(RCSim *sim);
 void rc_recover(RCSim *sim, int driver);
 void rc_tick(RCSim *sim, RCInput input);

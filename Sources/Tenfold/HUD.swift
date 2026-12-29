@@ -15,7 +15,7 @@ let black = 0x111419
 let panels = 0x171b22
 let stroke = 0x323943
 let modeNames = ["Practice", "Sprint", "Club meet", "Watch race"]
-let cameraNames = ["Chase", "Rostrum", "Overhead", "Trackside", "Field"]
+let cameraNames = ["Chase", "Rostrum", "Overhead", "Trackside", "Field", "Onboard"]
 let regionNames = ["United States", "United Kingdom", "Japan"]
 func timeText(_ t: Float) -> String {
   String(format: "%d:%05.2f", Int(t) / 60, t.truncatingRemainder(dividingBy: 60))
@@ -114,7 +114,11 @@ final class HUD {
     let cg = NSGraphicsContext.current!.cgContext
     cg.saveGState()
     cg.scaleBy(x: scale, y: scale)
-    if game.garage { garage() } else if game.hud { race() }
+    if game.garage {
+      garage()
+    } else if game.hud {
+      if game.liveHundred { hundred() } else { race() }
+    }
     if game.inShop {
       let x = W / 2 - 155
       let y = H / 2 - 245
@@ -124,12 +128,62 @@ final class HUD {
     }
     cg.restoreGState()
   }
+  func hundred() {
+    let g = game
+    let e = g.frame.event
+    let s = g.frame.field[g.focus].s
+    let spec = rc_car(g.sim, Int32(g.focus))
+    let done = e.phase == 2
+    box(rect(0, 0, W, 62), black, 0, 0.95)
+    mark(20, 22)
+    tag("SIERRA DOWNS   /   LIVE 100", 205, 13, lime)
+    text("Outdoor dirt   ·   600 Hz", 205, 31, 13, sub)
+    text(timeText(e.clock), W * 0.47, 16, 23, white, .bold, true, 0.5)
+    button("C   " + cameraNames[g.camera], rect(W - 450, 13, 134, 36)) {
+      g.camera = (g.camera + 1) % cameraNames.count
+    }
+    button(done ? "Restart" : g.paused ? "Resume" : "Pause", rect(W - 306, 13, 96, 36), g.paused) {
+      if done { g.startHundred() } else { g.paused.toggle() }
+    }
+    let rate = g.speed == 1 ? "1×" : g.speed == 0.25 ? "¼×" : "1/20×"
+    button("S   " + rate, rect(W - 200, 13, 83, 36)) {
+      g.speed = g.speed == 1 ? 0.25 : g.speed == 0.25 ? 0.05 : 1
+    }
+    button("Garage", rect(W - 107, 13, 90, 36)) { g.enter(false) }
+    if e.phase == 0 || g.paused || done {
+      let message =
+        done
+        ? "Finish    /    #\(e.winner+1) wins"
+        : g.paused ? "Paused   ·   .   Step" : "Start   \(Int(ceil(e.countdown)))"
+      box(rect(W / 2 - 130, 84, 260, 48), black, 7, 0.89)
+      text(message, W / 2, 95, 19, lime, .bold, true, 0.5)
+    }
+    box(rect(0, H - 80, W, 80), black, 0, 0.95)
+    box(rect(20, H - 62, 5, 43), Int(spec.paint), 2)
+    tag("FOLLOWING", 38, H - 65)
+    text("#\(g.focus+1)   \(name(spec.name))", 38, H - 46, 18, white, .bold)
+    button("←", rect(242, H - 58, 37, 36)) { g.changeDriver(-1) }
+    button("→", rect(285, H - 58, 37, 36)) { g.changeDriver(1) }
+    button("1   Leader", rect(333, H - 58, 86, 36)) { g.followLeader() }
+    let stats = [
+      ("POSITION", "\(s.rank)/100"), ("LAP", "\(min(3,s.lap+1))/3"),
+      ("SPEED", String(format: "%.1f km/h", s.speed * 3.6)), ("CONTACTS", "\(e.collisions)"),
+      ("FINISHED", "\(g.frame.field.filter { $0.s.done != 0 }.count)/100"),
+    ]
+    for (i, stat) in stats.enumerated() {
+      let x = 450 + (W - 450) / 5 * CGFloat(i)
+      tag(stat.0, x, H - 65)
+      text(stat.1, x, H - 46, 18, i == 0 ? lime : white, .bold, true)
+    }
+  }
+
   func garage() {
     let g = game
     let c = g.selected
     box(rect(0, 0, W, 67), 0x0e1116, 0, 0.97)
     mark(26, 24)
     tag("1/10   •   ELECTRIC RC", 214, 28, faint)
+    button("L   Live 100-car race", rect(W - 450, 15, 172, 37)) { g.startHundred() }
     button("Garage", rect(W - 267, 15, 110, 37), !g.setup) {
       g.setup = false
       g.bodyOff = false

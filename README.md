@@ -64,7 +64,7 @@ The generated `Wheel-bench.mp4` repeats the 10 m/s versus 4 m/s overrun test. Ea
 | Space | Brake while driving, pause while watching |
 | T | Toggle steering and pace assistance |
 | R | Marshal while driving, rewind while watching |
-| C | Chase, rostrum, overhead, trackside and field views |
+| C | Chase, rostrum, overhead, trackside, field and onboard views |
 | P, H, Esc | Pause, hide instruments, return to garage |
 | Tab, I in replay | Change car, jump to next wheel contact |
 | ← / → in replay | Seek one second. Hold Shift to step 1/600 s while paused |
@@ -91,6 +91,40 @@ swift run -c release Tenfold --mesh-audit
 ```
 
 The C tests exercise suspension reactions, momentum transfer and a 1,200-impact conservation sweep. The mesh audit checks all 45 car pairs at every 600 Hz step in the three default ten-car races, including the grid and countdown. It counts pairs containing a finished car or a car in service separately because the renderer hides those cars. The audit also tests each loose mesh against each visible car other than its donor. Detected surface crossings fail the audit. Add `--model 6` after the output JSON path to put the Baja SC in the first slot on all three grids.
+
+### Watch the 100-car race live on Mac
+
+Press **L** in the garage or launch directly into the field with
+
+```sh
+swift run -c release Tenfold --live-hundred
+```
+
+The onboard camera starts on car **#37** in the eighth row at Sierra Downs. All 100 cars drive automatically. The C engine advances as you watch, and Metal draws the current cars and loose parts. Heavy traffic can slow the race clock. The engine still calculates every 1/600 second of simulated time. If the car being followed pits or finishes, the camera switches to the highest-ranked car still racing.
+
+| Live control | Action |
+|---|---|
+| ← / → or Shift-Tab / Tab | Switch to the previous or next car on track |
+| 1 | Select the current leader on track |
+| C | Change camera |
+| S | Cycle between normal, quarter and 1/20 speed |
+| Space or P | Pause or resume |
+| . | Pause and advance one physics step |
+| R | Restart the race onboard #37 |
+| H / Esc | Hide or show instruments / return to the garage |
+
+### Test the 100-car race
+
+```sh
+swift test -c release --filter HundredCarTests
+swift run -c release Tenfold --hundred "$HOME/Tenfold/Hundred"
+```
+
+The [race test](Tests/RCPhysicsTests/HundredCarTests.swift) starts all 100 drivers together at Sierra Downs, five abreast in 20 rows. All 12 stock builds repeat in grid order. Car numbers are one-based grid slots. The standard game and browser races still use ten drivers.
+
+The test checks all 4,950 car pairs every 1/600 second and tests loose parts against other cars. It checks the start, rank order, lap transitions, incident log, winner and all 100 finishes. The separate Metal review checks rendered triangles at every step. Both runs include the countdown. Allow several minutes for a full review.
+
+The review writes the standings, contact log, audit, stills and the details of any intersections in `Crossings.json` and `Loose-crossings.csv`. It exits with a failure after saving the evidence if it finds mesh crossings or an incomplete race. Keep the output directory outside the repository. Video export is optional and requires the additional `--movies` flag.
 
 ### Compare material failures
 

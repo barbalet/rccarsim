@@ -9,7 +9,22 @@ RCSim *rc_create(void) {
     }
     return g;
 }
-void rc_free(RCSim *g) { free(g); }
+void rc_free(RCSim *g) {
+    if (g)
+        free(g->log);
+    free(g);
+}
+void appendIncident(RCSim *g, RCIncident event) {
+    if (g->incidentCount == g->logCapacity) {
+        int capacity = g->logCapacity ? 2 * g->logCapacity : 512;
+        RCIncident *log = realloc(g->log, sizeof(*log) * capacity);
+        if (!log)
+            return;
+        g->log = log;
+        g->logCapacity = capacity;
+    }
+    g->log[g->incidentCount++] = event;
+}
 RCState rc_state(const RCSim *g, int i) { return g->drivers[i].state; }
 RCWheel rc_wheel(const RCSim *g, int i, int j) { return g->drivers[i].w[j]; }
 RCCar rc_car(const RCSim *g, int i) { return g->drivers[i].car; }
@@ -26,9 +41,8 @@ RCIncident rc_step_impulse(const RCSim *g, int index) {
 int rc_incident_count(const RCSim *g) { return g->incidentCount; }
 RCIncident rc_incident(const RCSim *g, int index) { return g->log[index]; }
 static void logEvent(RCSim *g, int kind, int i, int j, float speed) {
-    if (g->incidentCount < 512)
-        g->log[g->incidentCount++] =
-            (RCIncident){g->event.clock, g->drivers[i].s, speed, kind, i, j, -1, -1, 0, {0}, {0}};
+    appendIncident(g,
+                   (RCIncident){g->event.clock, g->drivers[i].s, speed, kind, i, j, -1, -1, 0, {0}, {0}});
 }
 void rc_place(RCSim *g, int i, float distance, float offset, float lift, float speed) {
     Driver *d = &g->drivers[i];
@@ -191,7 +205,12 @@ static void grid(RCSim *g) {
                       .points = points,
                       .state = {.charge = 1, .volts = 8.4f, .temperature = 22, .rank = i + 1}};
         float start = 3 - (i / 2) * .81f - (i % 2) * .33f;
-        rc_place(g, i, start, e->count == 1 ? 0 : (i % 2 ? .31f : -.31f), 0, 0);
+        float lane = e->count == 1 ? 0 : (i % 2 ? .31f : -.31f);
+        if (e->count > RC_DRIVERS) {
+            start = 3 - (i / 5) * .85f;
+            lane = (i % 5 - 2) * .48f;
+        }
+        rc_place(g, i, start, lane, 0, 0);
         d->progress = start - 3;
     }
 }
@@ -237,6 +256,14 @@ void rc_start(RCSim *g, RCCar car, int region, int mode) {
     }
     grid(g);
 }
+void rc_start_hundred(RCSim *g) {
+    g->owner = -1;
+    make_track(g, 0);
+    g->event = (RCEvent){.mode = 3, .count = RC_MAX_DRIVERS, .legs = 1, .target = 3, .leg = 1};
+    for (int i = 0; i < g->event.count; i++)
+        g->drivers[i] = (Driver){.car = rc_factory(i % RC_CARS)};
+    grid(g);
+}
 void rc_next(RCSim *g) {
     if (g->event.phase == 2 && g->event.leg < g->event.legs) {
         if (g->owner >= 0) {
@@ -257,7 +284,10 @@ RCInput rc_pilot(const RCSim *g, int i) {
     if (g->region == 1 && d->s > 12 && d->s < 34)
         lane = 0;
     float mu = grip(c, g->track.dirt);
-    float speed = 10.7f - .31f * i;
+    int dense = g->event.count > RC_DRIVERS;
+    if (dense)
+        lane = (i % 5 - 2) * .45f;
+    float speed = 10.7f - .31f * (dense ? (i / 5 + i % 5) % 10 : i);
     float accel = mu * G * (c.drive == 2 ? .65f : .5f);
     for (int n = 0; n < 23; n++) {
         float ds = n * .46f;
@@ -276,6 +306,11 @@ RCInput rc_pilot(const RCSim *g, int i) {
             V delta = sub(g->drivers[j].state.position, s.position);
             float forward = dot(a.forward, delta), side = dot(a.right, delta);
             if (forward > 0 && forward < 1.45f && fabsf(side) < .4f) {
+                if (dense) {
+                    if (fabsf(side) < .34f && forward < 1.1f)
+                        speed = fminf(speed, g->drivers[j].state.speed + 2 * (forward - .58f));
+                    continue;
+                }
                 lane = clamp(s.offset + (side > 0 ? -.43f : .43f), -.63f, .63f);
                 if (forward < .74f)
                     speed = fminf(speed, g->drivers[j].state.speed + .12f);
@@ -333,10 +368,11 @@ void rc_tick(RCSim *g, RCInput input) {
     for (int i = 0; i < e->count; i++)
         if (!g->drivers[i].state.done)
             service(g, i);
-    RCInput inputs[RC_DRIVERS] = {input};
+    RCInput inputs[RC_MAX_DRIVERS] = {input};
     for (int i = e->mode == 3 ? 0 : 1; i < e->count; i++)
-        inputs[i] = rc_pilot(g, i);
-    float previous[RC_DRIVERS];
+        if (active(&g->drivers[i]))
+            inputs[i] = rc_pilot(g, i);
+    float previous[RC_MAX_DRIVERS];
     for (int i = 0; i < e->count; i++) {
         Driver *d = &g->drivers[i];
         previous[i] = d->s;
@@ -406,8 +442,13 @@ void rc_tick(RCSim *g, RCInput input) {
         if (d->stuck > 1.05f || fabsf(s->gap) > 2.6f || fabsf(s->offset) > g->track.width * .88f)
             rc_recover(g, i);
     }
-    if (g->looseCount > priorCount)
+    if (g->looseCount > priorCount) {
+        // Fracture can expose the upright, shift a damper or change the
+        // torn edge after the drift solver has already separated the cars.
+        // Resolve the new contact graph before advancing to the next tick.
+        resolveGrid(g);
         looseContacts(g);
+    }
     order(g);
     if (finished == e->count) {
         e->phase = 2;

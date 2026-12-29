@@ -85,7 +85,15 @@ The engine splits fast relative motion into up to ten slices per tick, targeting
 
 All contacting pairs at the sampled instant enter one iterative solve. Normal targets use incident velocities captured before impulses. Sixty-four sweeps alternate the processing order. Accumulated normal impulses stay nonnegative and can decrease on later passes. The two tangential components share a Coulomb friction disk. The solver includes sliders, stops and support at grounded wheels. At low speed it suppresses restitution. Above 0.25 m/s the upper limit on restitution is 0.44 for wheel pairs, 0.30 for wheel to body and 0.19 for body pairs.
 
-Position correction is mass weighted and separate from velocity impulses. The solver uses 0.006 mm clearance and up to 96 additional passes to resolve neighboring pairs. Correction alone produces no incident. Car pair projection returns its change in orbital angular momentum to the two angular velocity blocks. Each car pair has a separate 55 ms grouping interval for each combination of its four hubs and sprung assembly. The event stores the strongest contact feature for that link pair at the initial solve. Its impulse vector acts on the second vehicle and the opposite vector acts on the first. Multiple simultaneous wheel strikes can therefore appear at one timestamp. The log holds up to 512 incidents per run.
+Position correction is mass weighted and separate from velocity impulses. The solver uses 0.006 mm clearance and up to 96 additional passes to resolve neighboring pairs. Correction alone produces no incident. Car pair projection returns its change in orbital angular momentum to the two angular velocity blocks. Each car pair has a separate 55 ms grouping interval for each combination of its four hubs and sprung assembly. The event stores the strongest contact feature for that link pair at the initial solve. Its impulse vector acts on the second vehicle and the opposite vector acts on the first. Multiple simultaneous wheel strikes can therefore appear at one timestamp. The log starts with 512 incident slots and doubles when full.
+
+### Hundred-car grid
+
+The automated Sierra Downs race runs in a single simulation. Each row starts 0.85 m behind the preceding row with 0.48 m between columns. The rear rows follow the last corner. Each driver must cover the initial distance to the stripe plus three complete laps. The pilots use five preferred lines, ten pace settings that repeat across the field and a speed adjustment for traffic in the same lane. The usual suspension, damage, recovery and service rules apply. The test uses stock parts and leaves the player inventory alone.
+
+An initial run exposed a 0.884 mm overlap after two panels tore off at the same instant. A second solve checks the remaining assemblies immediately after a release. A panel caught between cars can run out of room to rotate. After 32 passes of trying to free the piece, the solver can move the chassis along the contact normal and recheck its neighbors. This is a positional approximation. The rendered lug height accounts for the tangential width and skew of the tread block so the corners stay within the tire radius. The rear wing trim now sits flush with its trailing edge.
+
+The Mac live view advances the same race with a budget of 11 ms of physics work per display frame. When a pileup takes longer, simulated time can fall behind wall time. Each step still advances exactly 1/600 s. The separate `--hundred` check inspects each step independently of the display rate.
 
 ## Checking the actual race meshes
 
@@ -93,13 +101,22 @@ The [triangle audit](../Sources/Tenfold/MeshAudit.swift) is a separate check on 
 
 The first run found 176 crossing pairs of meshes in 675 sampled pairs of cars. The solver overlap query on that version had found none. Some spokes projected past their rims. On several models the bumper lip extended beyond the hard nose at its corners. The spokes now fit within the rim face. The engine has a dedicated rigid rim and the bumper's position and width come from the same function as the mesh.
 
-The earlier 587 samples were unique car pairs at logged contact ticks and one tick on either side. Unlogged incidents could escape that check. The current audit walks every recorded pose at 600 Hz, including the starting grid and countdown. It checks all 45 pair slots per pose and separates slots with a finished car or one off track for service. Bounds derived from the draw meshes discard separated pairs. For the remaining pairs it tests both directions of edge penetration using the same transformations as Metal, including steering, suspension and spin.
+The earlier 587 samples were unique car pairs at logged contact ticks and one tick on either side. Unlogged incidents could escape that check. The current audit walks every recorded pose at 600 Hz, including the starting grid and countdown. It checks all 45 pair slots per pose on a ten-car grid or 4,950 on the 100-car grid and separates slots with a finished car or one off track for service. Bounds derived from the draw meshes discard separated pairs. For the remaining pairs it tests both directions of edge penetration using the same transformations as Metal, including steering, suspension and spin.
 
 | Default grid | Racing steps | Visible car pairs | Loose part vs other car | Crossings |
 |---|---:|---:|---:|---:|
 | Sierra Downs | 54,912 | 1,698,978 | 352,606 | 0 |
 | Foundry Hall | 30,805 | 875,662 | 100,324 | 0 |
 | Kashiwa Arena | 40,447 | 1,621,511 | 27,000 | 0 |
+
+**The 100-car Sierra Downs mesh check failed on debris.** All 100 drivers finished. Across 120,259 poses per driver, the audit found no car-to-car surface crossings among 188,904,074 visible pairs. Of 74,213,111 loose-part versus other-car checks, two fragments caused 2,243 intersections counted by mesh and step. A single fragment can intersect more than one mesh at a time.
+
+| Fragment | Donor | Other car | Affected meshes | Distinct affected steps |
+|---|---:|---:|---|---:|
+| #38 lower arm | #25 | #40 | Body and both front link assemblies | 2,158 |
+| #87 toe link | #63 | #75 | Left rear links | 12 |
+
+The first crossing occurs at tick 8,568, or 11.280 s after the start signal. The second fragment first clips at tick 14,727, or 21.545 s. The engine's simplified collision shapes miss these intersections. `Loose-crossings.csv` records the tick, fragment, donor, other car, affected mesh and triangle count for each failure.
 
 The expanded test ran all 12 starting models at each of three tracks, for 36 ten-car races and 1,641,943 recorded poses per driver slot. It checked 50,370,633 visible car pairs and 6,682,779 loose-part pairs against other cars. The final run found zero strict surface crossings. Earlier runs exposed missing shock towers and upright bounds, unmodelled trim, a differential housing protruding 1 mm below the chassis and panels trapped between cars. The audit uses race meshes and skips a loose part's original donor. It does not check pairs of loose meshes against each other.
 

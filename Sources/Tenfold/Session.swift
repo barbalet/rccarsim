@@ -61,6 +61,7 @@ final class Session {
   var throttle: Float = 0, steer: Float = 0
   var frame: Frame!
   var hud: Bool = true
+  var liveHundred = false
   var info: RCCourse { rc_course(sim) }
   var courseMap = [V]()
   var selected: RCCar { rc_owned(sim, Int32(car), cars[car]) }
@@ -70,7 +71,7 @@ final class Session {
   private let saveKey = "Tenfold.parts.v1"
   var needed: Int32 { rc_needed(sim, Int32(car)) }
   var inShop: Bool {
-    !garage && !review
+    !garage && !review && !liveHundred
       && (frame.field[0].s.service > 0
         || (frame.field[0].s.done != 0 && frame.event.leg < frame.event.legs))
       && needed != 0
@@ -107,7 +108,7 @@ final class Session {
       ? "Fitted from stock" : (buySpare ? "Stocked" : "Fitted") + "  −" + String(cost) + " cr"
   }
   var duration: Double { Double(max(0, tape.count - 1)) / 600 }
-  var review: Bool { !garage && mode == 3 }
+  var review: Bool { !garage && !liveHundred && mode == 3 }
   var canAdvance: Bool { frame.event.phase == 2 && frame.event.leg < frame.event.legs }
   init(persistent: Bool = false) {
     self.persistent = persistent
@@ -191,6 +192,7 @@ final class Session {
     }
   }
   func enter(_ race: Bool) {
+    liveHundred = false
     garage = !race
     setup = false
     bodyOff = false
@@ -198,6 +200,59 @@ final class Session {
     camera = 0
     prepare()
   }
+  func startHundred(follow driver: Int = 36) {
+    liveHundred = true
+    garage = false
+    setup = false
+    bodyOff = false
+    paused = false
+    hud = true
+    impact = nil
+    damageCorner = nil
+    showcase = false
+    region = 0
+    mode = 3
+    camera = 5
+    focus = driver
+    speed = 1
+    residual = 0
+    tape.removeAll()
+    rc_start_hundred(sim)
+    frame = Frame(sim)
+    revision += 1
+  }
+
+  func changeDriver(_ direction: Int) {
+    for _ in frame.field.indices {
+      focus = (focus + frame.field.count + direction) % frame.field.count
+      if frame.field[focus].s.onTrack { return }
+    }
+  }
+
+  func followLeader() {
+    let field = frame!.field
+    focus =
+      field.indices.filter { field[$0].s.onTrack }.min {
+        field[$0].s.rank < field[$1].s.rank
+      } ?? focus
+  }
+
+  func advanceHundred(_ dt: Double, single: Bool = false) {
+    if frame.event.phase == 2 { return }
+    // Bound work on the main thread in a pile-up. Slow the race clock
+    // when necessary, while still resolving each individual 600 Hz tick.
+    let deadline = ProcessInfo.processInfo.systemUptime + 0.011
+    residual = single ? 1 : min(12, residual + dt * Double(RC_HZ) * speed)
+    guard residual >= 1 else { return }
+    repeat {
+      rc_tick(sim, RCInput())
+      residual -= 1
+    } while residual >= 1 && ProcessInfo.processInfo.systemUptime < deadline
+    frame = Frame(sim)
+    if !frame.field[focus].s.onTrack { followLeader() }
+    if frame.event.phase == 2 { paused = true }
+  }
+
   func recentHits() -> [RCIncident] {
     let time = frame.event.clock
     return (0..<rc_incident_count(sim)).compactMap { i in
@@ -288,7 +343,9 @@ final class Session {
   }
   func update(_ dt: Double, _ input: RCInput) {
     if garage || paused { return }
-    if review {
+    if liveHundred {
+      advanceHundred(dt)
+    } else if review {
       var step = dt * speed
       if let hit = impact, abs(Double(hit.time) + 3 - playhead) < 0.044 {
         step = min(step, 1.0 / 600)

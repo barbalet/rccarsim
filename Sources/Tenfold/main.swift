@@ -1,6 +1,23 @@
 import AppKit
 
-if let i = CommandLine.arguments.firstIndex(of: "--breakaway") {
+if let i = CommandLine.arguments.firstIndex(of: "--onboard") {
+  let args = CommandLine.arguments
+  guard args.count > i + 2, let number = Int(args[i + 2]), (1...100).contains(number) else {
+    print("Usage  Tenfold --onboard <output-directory> <car-number 1...100>")
+    exit(2)
+  }
+  _ = NSApplication.shared
+  try Capture().onboard(URL(fileURLWithPath: args[i + 1], isDirectory: true), number: number)
+} else if let i = CommandLine.arguments.firstIndex(of: "--hundred") {
+  guard i + 1 < CommandLine.arguments.count else {
+    print("Usage  Tenfold --hundred <output-directory> [--movies]")
+    exit(2)
+  }
+  _ = NSApplication.shared
+  let output = URL(fileURLWithPath: CommandLine.arguments[i + 1], isDirectory: true)
+  exit(
+    try Capture().hundredRace(output, movies: CommandLine.arguments.contains("--movies")) ? 0 : 1)
+} else if let i = CommandLine.arguments.firstIndex(of: "--breakaway") {
   _ = NSApplication.shared
   let output = URL(fileURLWithPath: CommandLine.arguments[i + 1], isDirectory: true)
   try Capture().breakawayReview(output, movies: CommandLine.arguments.contains("--movies"))

@@ -93,21 +93,23 @@ struct RCSim {
     int looseCount, looseSerial, looseHitCount;
     RCCourse track;
     RCRoad road[CAP];
-    float spacing, cooldown[RC_DRIVERS][RC_DRIVERS];
-    float lastTouch[RC_DRIVERS][RC_DRIVERS][25];
+    float spacing, cooldown[RC_MAX_DRIVERS][RC_MAX_DRIVERS];
+    float lastTouch[RC_MAX_DRIVERS][RC_MAX_DRIVERS][25];
     int region, tick, incidentCount;
-    RCIncident log[512];
+    RCIncident *log;
+    int logCapacity;
     // Unfiltered per-step contact readout, independent of UI debounce.
-    RCIncident impulses[RC_DRIVERS * (RC_DRIVERS - 1) / 2];
-    V impactAxis[RC_DRIVERS * (RC_DRIVERS - 1) / 2];
+    RCIncident impulses[RC_MAX_DRIVERS * (RC_MAX_DRIVERS - 1) / 2];
+    V impactAxis[RC_MAX_DRIVERS * (RC_MAX_DRIVERS - 1) / 2];
     int impulseCount;
     RCEvent event;
-    Driver drivers[RC_DRIVERS];
+    Driver drivers[RC_MAX_DRIVERS];
 };
 typedef struct {
     V pos, up, f, r;
     float s, d, gap;
 } Patch;
+void appendIncident(RCSim *g, RCIncident event);
 void make_track(RCSim *g, int region);
 Patch project(const RCSim *g, V p, float guess);
 void physics(RCSim *g, Driver *d, RCInput input);

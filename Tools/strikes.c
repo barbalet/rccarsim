@@ -343,6 +343,38 @@ static void secondary(RCSim *g, int kind) {
         check("recorded impulse matches receiver", len(sub(hit.impulseOnCar, received)), .00001f);
     }
 }
+// Trap a short-course nose panel between two rigid truck bumpers,
+// clear of the ground.
+// Translation of the loose piece alone cannot satisfy both constraints.
+static void panelSqueeze(RCSim *g) {
+    pair(g, 3);
+    RCCar truck = rc_factory(6);
+    for (int i = 0; i < 3; i++)
+        g->drivers[i].car = truck;
+    rc_place(g, 0, 8, 0, 1, 0);
+    g->drivers[0].skin[0] = vec(3, 0, 0);
+    releaseParts(g, 0);
+    check("nose released for squeeze", rc_loose_count(g) != 1, 0);
+    if (rc_loose_count(g) != 1)
+        return;
+    Loose *panel = g->loose;
+    V lip = rc_front_lip(truck);
+    float gap = lip.x + .007f + panel->body.half.x - .002f;
+    rc_place(g, 1, 4 - gap, 0, 1, 0);
+    rc_place(g, 2, 4 + gap, 0, 1, 0);
+    reverse(g->drivers + 2);
+    rebuild(g->drivers + 2);
+    panel->body.position = add(rc_road(g, 4).center, vec(0, 1 + truck.cg + lip.y, 0));
+    panel->body.distance = 4;
+    panel->body.velocity = panel->body.omega = panel->angular = vec(0, 0, 0);
+    check("panel initially wedged on both sides",
+          rc_loose_overlap(g, 0, 1) <= 0 || rc_loose_overlap(g, 0, 2) <= 0, 0);
+    looseContacts(g);
+    check("panel clears both cars (m)", fmaxf(rc_loose_overlap(g, 0, 1), rc_loose_overlap(g, 0, 2)), 0);
+    check("panel correction causes no kick",
+          len(g->drivers[1].state.velocity) + len(g->drivers[2].state.velocity) + len(panel->body.velocity),
+          .00001f);
+}
 static void sweep(RCSim *g) {
     float maxP = 0, maxL = 0, gain = 0, worst = 0;
     int hits = 0, miss = 0, releases[3] = {0};
@@ -419,6 +451,7 @@ int main(void) {
     damageLoads(g);
     for (int kind = 0; kind < 3; kind++)
         secondary(g, kind);
+    panelSqueeze(g);
     sweep(g);
 #endif
     rc_free(g);

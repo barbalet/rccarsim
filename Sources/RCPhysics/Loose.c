@@ -179,6 +179,14 @@ static Shape shape(const Loose *p) {
     }
     return (Shape){b.position, {b.basis.f, b.basis.u, b.basis.r}, h, len(h), tire ? 0 : 4};
 }
+float rc_loose_overlap(const RCSim *g, int index, int driver) {
+    const Loose *p = g->loose + index;
+    const Driver *d = g->drivers + driver;
+    Hit hit;
+    if (driver == p->body.owner || !active(d))
+        return 0;
+    return hitCar(d, shape(p), &hit) ? hit.depth : 0;
+}
 static V velocity(const Loose *a, V p) {
     return add(a->body.velocity, cross(a->body.omega, sub(p, a->body.position)));
 }
@@ -290,8 +298,8 @@ static void projectPart(Loose *a, Hit hit, int pass) {
     }
 }
 void looseContacts(RCSim *g) {
-    for (int pass = 0; pass < 32; pass++) {
-        int collided = 0, lifted = 0;
+    for (int pass = 0; pass < 64; pass++) {
+        int collided = 0, movedCar = 0;
         for (int i = 0; i < g->looseCount; i++) {
             Loose *p = g->loose + i;
             RCLoose *b = &p->body;
@@ -330,12 +338,18 @@ void looseContacts(RCSim *g) {
                 // A small hard part pinned to the ground cannot keep
                 // moving down. Transfer residual separation to the car
                 // after first letting the part slide or turn clear.
-                if (pass >= 6 && dot(h.n, t.up) > .6f && t.gap - support(shape(p), t.up) < .0002f) {
-                    lifted = 1;
-                    float lift = (h.depth + .00001f) / dot(h.n, t.up);
-                    d->state.position = madd(d->state.position, t.up, lift);
+                int pinned = pass >= 6 && dot(h.n, t.up) > .6f && t.gap - support(shape(p), t.up) < .0002f;
+                // A wide panel can also wedge between approaching cars.
+                // If the free part has exhausted its correction passes,
+                // let the chassis yield along the separating normal. This
+                // changes position only. The impulse was solved above.
+                if (pinned || pass >= 32) {
+                    movedCar = 1;
+                    V axis = pinned ? t.up : h.n;
+                    V correction = mul(axis, (h.depth + .00001f) / dot(h.n, axis));
+                    d->state.position = add(d->state.position, correction);
                     for (int k = 0; k < 4; k++)
-                        d->w[k].hub = madd(d->w[k].hub, t.up, lift);
+                        d->w[k].hub = add(d->w[k].hub, correction);
                 } else
                     projectPart(p, h, pass);
                 collided = 1;
@@ -343,7 +357,7 @@ void looseContacts(RCSim *g) {
         }
         // A chassis resting on debris can rise into a neighbouring
         // car. Re-solve that contact before accepting the new poses.
-        if (lifted)
+        if (movedCar)
             resolveGrid(g);
         if (!collided)
             break;

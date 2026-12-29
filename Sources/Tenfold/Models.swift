@@ -66,9 +66,16 @@ extension Mesh {
         let dz = h * 1.64 / Float(rows)
         let z = dz * (Float(k) - Float(rows - 1) / 2)
         let thick: Float = c.tire == 3 ? 0.01 : 0.035
+        // The leading corner of a skewed lug sets its rolling radius.
+        // Include the offset across the row so the outermost corner
+        // stays inside the tire even when the wheel spins into a lip.
+        let width = r * (c.tire == 0 ? 0.04 : 0.067)
+        let skew = dz * 0.13
+        let reach = width + skew
+        let crown = min(r * (0.964 + thick), sqrt(r * r - reach * reach))
         m.block(
-          u * r * 0.964 + Z * z, u * r * thick, t * r * (c.tire == 0 ? 0.04 : 0.067),
-          Z * dz * 0.39 + t * dz * (z < 0 ? 0.13 : -0.13), 0x1c1e24)
+          u * (crown - r * thick) + Z * z, u * r * thick, t * width,
+          Z * dz * 0.39 + t * (z < 0 ? skew : -skew), 0x1c1e24)
       }
     }
     return m
@@ -284,7 +291,8 @@ extension Mesh {
         m.block(a + Z * s * width, X * 0.036 - Y * 0.007, Y * 0.014, Z * 0.0017, paint)
       }
       m.block(a, X * 0.036 - Y * 0.007, Y * 0.0018, Z * width, carbon)
-      m.box(a - X * 0.035 + Y * 0.009, V(0.005, 0.008, width * 2), paint)
+      // The 5 mm trailing strip sits flush with the 36 mm wing edge.
+      m.box(a - X * 0.0335 + Y * 0.009, V(0.005, 0.008, width * 2), paint)
       for j in -1...1 {
         m.block(
           a + Y * 0.0024 + Z * Float(j) * 0.021, X * 0.029 - Y * 0.006, Z * 0.006 + X * 0.003,

@@ -178,7 +178,7 @@ private struct PlacedCar {
   }
 }
 
-private struct Tally {
+struct MeshTally {
   var loosePairs = 0, looseCuts = 0
   var slots = 0, visible = 0, candidates = 0, partPairs = 0, triangles = 0
   var pairTicks = 0, meshTicks = 0, triangleCuts = 0
@@ -246,16 +246,25 @@ private func checkGeometry() {
   }
 }
 
-private func inspect(_ g: Session, _ faults: inout [MeshFault]) -> Tally {
-  let n = Int(rc_event(g.sim).count)
-  precondition(
-    n == 10 && g.tape.last?.event.phase == 2 && g.tape.last!.field.allSatisfy { $0.s.done != 0 })
-  let models = (0..<n).map { CarTrees(rc_car(g.sim, Int32($0))) }
-  var total = Tally()
-  var looseTrees = [Int32: Tree]()
-  var poses = [PlacedCar]()
-  poses.reserveCapacity(n)
-  for (tick, frame) in g.tape.enumerated() {
+// Inspect the live draw poses as they arrive. The same checker runs on
+// short saved replays and large grids that cannot keep a full 600 Hz tape.
+struct RaceMeshAudit {
+  private let region: Int
+  private let models: [CarTrees]
+  private var looseTrees = [Int32: Tree]()
+  private var poses = [PlacedCar]()
+  private(set) var total = MeshTally()
+  private(set) var looseReport = "tick,id,piece,source_car,other_car,other_part,triangle_pairs\n"
+
+  init(_ game: Session) {
+    region = game.region
+    let n = Int(rc_event(game.sim).count)
+    models = (0..<n).map { CarTrees(rc_car(game.sim, Int32($0))) }
+    poses.reserveCapacity(n)
+  }
+
+  mutating func inspect(_ frame: Frame, tick: Int, faults: inout [MeshFault]) {
+    let n = models.count
     precondition(frame.field.count == n)
     poses.removeAll(keepingCapacity: true)
     for k in 0..<n { poses.append(PlacedCar(models[k], frame.field[k])) }
@@ -277,9 +286,11 @@ private func inspect(_ g: Session, _ faults: inout [MeshFault]) -> Tally {
           if probe.cuts > 0 {
             if total.looseCuts < 8 {
               print(
-                "  Tick \(tick) loose \(p.label) #\(p.id) × driver \(i) \(auditLabels[j])  \(probe.cuts) cuts"
+                "  Tick \(tick) loose \(p.label) #\(p.id) × car #\(i+1) \(auditLabels[j])  \(probe.cuts) cuts"
               )
             }
+            looseReport +=
+              "\(tick),\(p.id),\(p.label),\(p.owner+1),\(i+1),\(auditLabels[j]),\(probe.cuts)\n"
             total.looseCuts += 1
           }
         }
@@ -308,7 +319,7 @@ private func inspect(_ g: Session, _ faults: inout [MeshFault]) -> Tally {
             total.triangleCuts += probe.cuts
             faults.append(
               MeshFault(
-                region: g.region, tick: tick, a: i, b: j, partA: a, partB: b, cuts: probe.cuts,
+                region: region, tick: tick, a: i, b: j, partA: a, partB: b, cuts: probe.cuts,
                 point: probe.point / Float(probe.cuts)))
           }
         }
@@ -316,6 +327,17 @@ private func inspect(_ g: Session, _ faults: inout [MeshFault]) -> Tally {
       }
     }
   }
+}
+
+private func inspect(_ g: Session, _ faults: inout [MeshFault]) -> MeshTally {
+  let n = Int(rc_event(g.sim).count)
+  precondition(
+    n == 10 && g.tape.last?.event.phase == 2 && g.tape.last!.field.allSatisfy { $0.s.done != 0 })
+  var audit = RaceMeshAudit(g)
+  for (tick, frame) in g.tape.enumerated() {
+    audit.inspect(frame, tick: tick, faults: &faults)
+  }
+  let total = audit.total
   precondition(
     total.slots == 45 * g.tape.count && total.visible >= 1801 * 45 && total.triangles > 0)
   return total
@@ -374,9 +396,11 @@ final class InspectionProbe {
     let q = PlacedCar(b, frame.field[shot.b])
     let i = shot.partA
     let j = shot.partB
-    var probe = Probe(a: p.trees[i], b: q.trees[j], ma: p.matrices[i], mb: q.matrices[j])
+    let ma = frame.detachedWheel(shot.a, i)?.model ?? p.matrices[i]
+    let mb = frame.detachedWheel(shot.b, j)?.model ?? q.matrices[j]
+    var probe = Probe(a: p.trees[i], b: q.trees[j], ma: ma, mb: mb)
     probe.points = []
-    probe.visit(0, 0, p.parts[i], q.parts[j])
+    probe.visit(0, 0, p.trees[i].nodes[0].bounds.placed(ma), q.trees[j].nodes[0].bounds.placed(mb))
     return probe.points!
   }
 }

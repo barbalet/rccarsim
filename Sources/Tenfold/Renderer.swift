@@ -82,7 +82,11 @@ final class Renderer {
     } else {
       venue = Part(device, .circuit(session.sim, session.region, roof: session.camera != 2))
     }
-    kits = session.frame.field.indices.map { i in
+    // The 100-car grid repeats the factory builds in order. Reuse their
+    // immutable Metal buffers, keeping suspension and damage per driver.
+    let count = session.frame.field.count
+    let unique = session.liveHundred ? Int(RC_CARS) : count
+    let builds = (0..<unique).map { i -> Kit in
       let c = rc_car(session.sim, Int32(i))
       let mesh = CarGeometry(c, open: session.bodyOff, detail: detail)
       return Kit(
@@ -90,6 +94,7 @@ final class Renderer {
         rear: Part(device, mesh.rear),
         links: mesh.links.map { Part(device, $0) }, car: c)
     }
+    kits = (0..<count).map { builds[$0 % unique] }
   }
 
   private func carSide(_ game: Session, _ state: RCState) -> Float {
@@ -189,8 +194,20 @@ final class Renderer {
           target = V(0, 0, 0)
           up = -Z
           fov = 0.8
-          shiftX = 0.17
+          shiftX = session.liveHundred ? 0 : 0.17
           shiftY = 0.04
+        case 5:
+          let spec = kits[session.focus].car
+          let roof = (0..<8).map { rc_shell(spec, $0).z }.max()!
+          let bodyUp = v(s.basis.u)
+          let nose = v(s.basis.f)
+          eye =
+            p + bodyUp * (spec.ride - spec.cg + roof + 0.021)
+            + nose * ((0.5 - spec.front) * spec.base - 0.022)
+          target = eye + nose - bodyUp * 0.245
+          up = bodyUp
+          fov = 1.16
+          shiftY = 0
         case 4:
           // Keep the horizon level to show roll and the direction of gravity on the wall.
           let flat = normalize(V(forward.x, 0, forward.z))
@@ -285,8 +302,10 @@ final class Renderer {
           draw(body, poses[0])
         } else if part % 2 == 0 {
           draw(links(index), poses[part])
-        } else {
-          if car.hasWheel(index) { draw(index < 2 ? kit.front : kit.rear, poses[part]) }
+        } else if let wheel = frame.detachedWheel(i, part) {
+          draw(index < 2 ? kit.front : kit.rear, wheel.model)
+        } else if car.hasWheel(index) {
+          draw(index < 2 ? kit.front : kit.rear, poses[part])
         }
         continue
       }
@@ -340,7 +359,7 @@ final class Renderer {
       }
     }
     impactMarks.removeAll(keepingCapacity: true)
-    if !garage && session.hud {
+    if !garage && session.hud && !session.liveHundred {
       for hit in session.recentHits() {
         if let clip = session.impact, hit.time != clip.time { continue }
         let p = u.vp * SIMD4(v(hit.point), 1)

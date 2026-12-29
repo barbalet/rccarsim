@@ -2,6 +2,15 @@ import AppKit
 import RCPhysics
 import simd
 
+// A strike can eject the very wheel being inspected. From the release
+// tick onward the close camera and mesh probe must follow the loose body.
+extension Frame {
+  func detachedWheel(_ driver: Int, _ part: Int) -> RCLoose? {
+    guard part % 2 == 1, !field[driver].hasWheel(part / 2) else { return nil }
+    return loose.first { $0.kind == RC_TIRE && $0.owner == driver && $0.corner == part / 2 }
+  }
+}
+
 struct InspectionShot {
   var region, tick, a, b, partA, partB: Int
   var point: V
@@ -9,19 +18,40 @@ struct InspectionShot {
   var impulse: Float = 0
   var cuts: Int = 0
   var label: String
+  var peakFrame: Int?
   var score: Float { cuts > 0 ? Float(cuts) : impulse }
+
+  static func contact(_ sim: OpaquePointer, region: Int, tick: Int, index: Int32, hit h: RCIncident)
+    -> InspectionShot
+  {
+    func mesh(_ p: Int32, id: Int32) -> Int {
+      if p < 4 { return 1 + 2 * Int(p) }
+      if p == 15 || p == 16 {
+        let s = rc_state(sim, id)
+        let side = simd_dot(v(h.point) - v(s.position), v(s.basis.r)) > 0 ? 2 : 0
+        return (p == 15 ? 2 : 6) + side
+      }
+      return 0
+    }
+    return InspectionShot(
+      region: region, tick: tick, a: Int(h.first), b: Int(h.second),
+      partA: mesh(h.partA, id: h.first), partB: mesh(h.partB, id: h.second),
+      point: v(h.point), axis: v(rc_step_normal(sim, index)), impulse: h.impulse,
+      label: h.label)
+  }
 
   // Anchor each camera to the road and the line of centres at the peak.
   // The contact camera follows material near the hit even after separation.
   func camera(_ g: Session, close: Bool) -> (V, V, V, Float) {
-    let peak = g.tape[tick].field
+    let peak = g.tape[peakFrame ?? tick].field
     let now = g.frame.field
     func position(_ id: Int, _ part: Int) -> V {
       let p = peak[id]
       let q = now[id]
       if part > 0 {
         let index = (part - 1) / 2
-        return point + (v(q.wheels[index].hub) - v(p.wheels[index].hub))
+        let hub = g.frame.detachedWheel(id, part)?.position ?? q.wheels[index].hub
+        return point + (v(hub) - v(p.wheels[index].hub))
       }
       let b = p.s.basis
       let local = transform(xf(v(p.s.position), v(b.f), v(b.u), v(b.r)).inverse, point)
@@ -76,21 +106,7 @@ private func strongestPairs(_ out: URL) throws -> [InspectionShot] {
       for index in 0..<rc_step_impulse_count(sim) {
         let h = rc_step_impulse(sim, index)
         guard h.impulse > 0 else { continue }
-        func mesh(_ p: Int32, id: Int32) -> Int {
-          if p < 4 { return 1 + 2 * Int(p) }
-          if p == 15 || p == 16 {
-            let s = rc_state(sim, id)
-            let side = simd_dot(v(h.point) - v(s.position), v(s.basis.r)) > 0 ? 2 : 0
-            return (p == 15 ? 2 : 6) + side
-          }
-          return 0
-        }
-        result.append(
-          InspectionShot(
-            region: region, tick: tick, a: Int(h.first), b: Int(h.second),
-            partA: mesh(h.partA, id: h.first), partB: mesh(h.partB, id: h.second),
-            point: v(h.point), axis: v(rc_step_normal(sim, index)), impulse: h.impulse,
-            label: h.label))
+        result.append(InspectionShot.contact(sim, region: region, tick: tick, index: index, hit: h))
         let a = name(rc_car(sim, h.first).name)
         let b = name(rc_car(sim, h.second).name)
         let j = h.impulseOnSecond
@@ -197,7 +213,7 @@ extension Capture {
     renderer.isolate = false
   }
 
-  private func inspectionFrame(
+  func inspectionFrame(
     _ shot: InspectionShot, clip: Int, count: Int, relative: Int, points: [V], reference: Bool
   ) -> CGContext {
     let g = game

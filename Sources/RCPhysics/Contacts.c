@@ -311,22 +311,57 @@ int hitCar(const Driver *d, Shape a, Hit *hit) {
     }
     return hit->depth > 0;
 }
-static int contacts(const Driver *a, const Driver *b, Shape *first, Shape *second, Hit *hits) {
+// Conservative box about the axle midpoint for the factory chassis.
+// Allow the front and rear wheels to point in any direction, plus
+// full suspension travel, wing overhang, lamps and broken fittings.
+static V envelope(const RCCar *c) {
+    float radius = fmaxf(c->radius, c->frontRadius);
+    float wheel = sqrtf(sq(1.003f * radius) + sq(.615f * fmaxf(c->tread, c->frontTread)));
+    return vec(fmaxf(.5f * c->length + .04f, .5f * c->base + wheel + .01f),
+               fmaxf(c->height - c->cg + .035f, c->cg + c->droop + .045f),
+               fmaxf(.5f * c->width + .01f, .5f * c->axle + wheel + .003f));
+}
+static float span(RCBasis b, V half, V n) {
+    return fabsf(dot(n, b.f)) * half.x + fabsf(dot(n, b.u)) * half.y + fabsf(dot(n, b.r)) * half.z;
+}
+static int nearby(const Driver *a, const Driver *b) {
     V delta = sub(b->state.position, a->state.position);
     if (dot(delta, delta) > .81f)
         return 0;
+    RCBasis p = a->state.basis, q = b->state.basis;
+    V x = envelope(&a->car), y = envelope(&b->car);
+    delta = madd(delta, p.f, a->car.base * (a->car.front - .5f));
+    delta = madd(delta, q.f, b->car.base * (.5f - b->car.front));
+    return fabsf(dot(delta, p.f)) <= x.x + span(q, y, p.f) &&
+           fabsf(dot(delta, p.r)) <= x.z + span(q, y, p.r) &&
+           fabsf(dot(delta, q.f)) <= y.x + span(p, x, q.f) &&
+           fabsf(dot(delta, q.r)) <= y.z + span(p, x, q.r);
+}
+static int contacts(const Driver *a, const Driver *b, Shape *first, Shape *second, Hit *hits) {
     shapes(a, first);
     shapes(b, second);
+    // Project the bounding spheres onto the line of centres. Drop
+    // entire rows/columns of the 48 x 48 compound before the SAT.
+    V axis = unit(sub(b->state.position, a->state.position));
+    float end[PARTS], begin[PARTS], nearest = INFINITY;
+    for (int k = 0; k < PARTS; ++k) {
+        end[k] = dot(first[k].center, axis) + first[k].bound + .00001f;
+        begin[k] = dot(second[k].center, axis) - second[k].bound;
+        nearest = fminf(nearest, begin[k]);
+    }
     int count = 0;
-    for (int x = 0; x < PARTS; x++)
+    for (int x = 0; x < PARTS; x++) {
+        if (end[x] < nearest || first[x].bound < 0)
+            continue;
         for (int y = 0; y < PARTS; y++) {
-            if (overlap(first[x], second[y], &hits[count]))
+            if (end[x] >= begin[y] && overlap(first[x], second[y], &hits[count]))
                 count++;
         }
+    }
     return count;
 }
 float rc_overlap(const RCSim *g, int i, int j) {
-    if (!active(&g->drivers[i]) || !active(&g->drivers[j]))
+    if (!active(&g->drivers[i]) || !active(&g->drivers[j]) || !nearby(&g->drivers[i], &g->drivers[j]))
         return 0;
     Shape a[PARTS], b[PARTS];
     Hit hits[PARTS * PARTS];
@@ -484,10 +519,8 @@ static void record(RCSim *g, Constraint *set, int count) {
                 V impulse = {0};
                 for (int r = 0; r < 3; r++)
                     impulse = madd(impulse, c->row[r].b.n, c->row[r].lambda);
-                if (g->incidentCount < 512)
-                    g->log[g->incidentCount++] =
-                        (RCIncident){g->event.clock, g->drivers[i].s, c->closing,     0,        i,      j,
-                                     c->hit.i,       c->hit.j,        strength[type], c->hit.p, impulse};
+                appendIncident(g, (RCIncident){g->event.clock, g->drivers[i].s, c->closing, 0, i, j,
+                                               c->hit.i, c->hit.j, strength[type], c->hit.p, impulse});
             }
     }
 }
@@ -497,12 +530,12 @@ static void record(RCSim *g, Constraint *set, int count) {
 static int gather(RCSim *g, Constraint **rows, int *size, int *capacity, Suspension *sus, int pass) {
     Shape first[PARTS], second[PARTS];
     Hit hits[PARTS * PARTS];
-    V offset[RC_DRIVERS] = {0}, spin[RC_DRIVERS] = {0};
+    V offset[RC_MAX_DRIVERS] = {0}, spin[RC_MAX_DRIVERS] = {0};
     int any = 0;
     for (int i = 0; i < g->event.count; i++)
         for (int j = i + 1; j < g->event.count; j++) {
             Driver *a = &g->drivers[i], *b = &g->drivers[j];
-            if (!active(a) || !active(b))
+            if (!active(a) || !active(b) || !nearby(a, b))
                 continue;
             int count = contacts(a, b, first, second, hits);
             if (!count)
@@ -587,7 +620,7 @@ static int gather(RCSim *g, Constraint **rows, int *size, int *capacity, Suspens
     return any;
 }
 void resolveGrid(RCSim *g) {
-    Suspension sus[RC_DRIVERS] = {0};
+    Suspension sus[RC_MAX_DRIVERS] = {0};
     int size = 0, capacity = 0;
     Constraint *set = NULL;
     if (!gather(g, &set, &size, &capacity, sus, 0))
@@ -639,7 +672,7 @@ static void moveGrid(RCSim *g, const Driver *start, float dt) {
 // fast relative motion, then bracket the first detected impact in the
 // free drift. Never reapply motor torque or gravity during the search.
 void advanceGrid(RCSim *g) {
-    float motion[RC_DRIVERS] = {0}, speed = 0;
+    float motion[RC_MAX_DRIVERS] = {0}, speed = 0;
     for (int i = 0; i < g->event.count; i++) {
         Driver *a = &g->drivers[i];
         if (!active(a))
@@ -658,7 +691,7 @@ void advanceGrid(RCSim *g) {
     int slices = (int)clamp(ceilf(speed * STEP / .008f), 1, 10);
     if (g->looseCount)
         slices = (int)fmaxf(slices, looseSlices(g));
-    Driver start[RC_DRIVERS];
+    Driver start[g->event.count];
     for (int slice = 0; slice < slices; slice++) {
         float remaining = STEP / slices;
         for (int impact = 0; remaining > 1e-8f; impact++) {
